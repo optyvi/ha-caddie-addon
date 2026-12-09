@@ -1,0 +1,2988 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caddie</title>
+<!--
+  Écran de Caddie : faire ses courses (produits en vignettes avec leur photo, plats, sélection, panier du Drive) et
+  tenir son carnet (recettes, besoins de fond de maison).
+  Servi par serveur.mjs à la racine ; parle à l'API par des adresses relatives (api/…), ce qui le fait fonctionner
+  aussi bien en direct que derrière l'accès intégré (ingress) de Home Assistant. Aucune dépendance.
+  Adresses : #racheter, #promos, #besoins, #recettes (choisir), #menus et #menus/<lundi> (le tableau des plats de
+  la semaine), #selection (vérifier et envoyer), #panier (ce qui est dans le panier du Drive), #recette/<n>
+  (modifier un plat), #familles et #besoin/<n> (les besoins de fond de maison), #reserves (ce qu'il y a au frigo, au
+  congélateur et dans les placards) et #reserves/cuisiner (quoi cuisiner avec).
+-->
+<script>
+  // Thème avant le premier affichage : clair, sombre, ou celui de l'appareil (« auto », par défaut).
+  (() => {
+    let choix = "auto";
+    try { choix = localStorage.getItem("caddie-theme") || "auto"; } catch {}
+    const sombre = choix === "sombre" || (choix === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.dataset.theme = sombre ? "sombre" : "clair";
+  })();
+</script>
+<style>
+  :root {
+    --fond: #f3f4f6; --carte: #fff; --creux: #eef1f6; --trait: #e1e4ea; --bord: #d5d9e0; --texte: #1c1c1e; --discret: #5b6270; --rubrique: #4b5360;
+    --accent: #0a5fb4; --accent-texte: #fff; --lien: #0a5fb4;
+    --vert-fond: #e1f2e6; --vert: #166534; --promo-fond: #ffe2c2; --promo: #8a3c00; --rouge-fond: #fde9e7; --rouge: #9a2617;
+    --ambre-fond: #fbe8c4; --ambre: #734600; --gris-fond: #e6e9ee; --gris: #3f4651;
+    --type-principal: #b54b48; --type-garniture: #2a7d38; --type-autre: #636973;
+    /* Noms gardés pour les écrans du carnet */
+    --alerte: var(--rouge); --ok: var(--vert); --reserve: var(--ambre); --puce: var(--gris-fond);
+    color-scheme: light;
+  }
+  :root[data-theme=sombre] {
+    --fond: #111315; --carte: #1c1f23; --creux: #272b31; --trait: #30353c; --bord: #3a4048; --texte: #f1f3f5; --discret: #a3abb6; --rubrique: #b3bac4;
+    --accent: #1f6feb; --accent-texte: #fff; --lien: #6cb6ff;
+    --vert-fond: #173b27; --vert: #7ee2a8; --promo-fond: #5a3310; --promo: #ffd8a8; --rouge-fond: #4a1f1a; --rouge: #ffb4a9;
+    --ambre-fond: #4a3610; --ambre: #ffd98a; --gris-fond: #30353c; --gris: #d0d6de;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fond); color: var(--texte); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  .cadre { max-width: 760px; margin: 0 auto; }
+  header { padding: 16px 16px 4px; }
+  .entete { display: flex; align-items: center; gap: 8px; }
+  h1 { font-size: 1.5rem; line-height: 1.25; margin: 0; flex: 1; min-width: 0; }
+  h2 { font-size: 1rem; margin: 22px 0 8px; color: var(--discret); font-weight: 600; }
+  h2.rayon { font-size: .82rem; margin: 18px 0 8px; color: var(--rubrique); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+  h2.rayon:first-child { margin-top: 4px; }
+  .rond { width: 44px; height: 44px; flex: none; display: inline-flex; align-items: center; justify-content: center; position: relative; border-radius: 12px; border: 1px solid var(--bord); background: var(--carte); color: var(--texte); cursor: pointer; padding: 0; text-decoration: none; }
+  .rond .pastille { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: var(--accent-texte); font-size: .75rem; line-height: 20px; font-weight: 700; text-align: center; }
+  #situation { margin: 6px 0 0; font-size: .85rem; color: var(--discret); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  #situation button { border: 0; background: none; color: var(--lien); padding: 6px 0; font: inherit; font-weight: 600; cursor: pointer; }
+  nav { display: flex; gap: 6px; padding: 10px 16px 0; overflow-x: auto; scrollbar-width: none; }
+  nav::-webkit-scrollbar { display: none; }
+  nav a { flex: none; height: 44px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; text-decoration: none; font-size: .9rem; font-weight: 600; white-space: nowrap; color: var(--texte); background: var(--carte); border: 1px solid var(--bord); }
+  nav a.actif { background: var(--accent); border-color: var(--accent); color: var(--accent-texte); }
+  nav a small { font-size: .78rem; font-weight: 600; opacity: .8; display: none; }
+  @media (min-width: 480px) { nav a small { display: inline; } }
+  /* Sur un écran très étroit, les rubriques se resserrent, et la barre glisse jusqu'à la rubrique ouverte. */
+  @media (max-width: 359px) { nav { gap: 5px; } nav a { padding: 0 10px; font-size: .86rem; } }
+  /* Les trois listes de « Produits » : un second rang, plus discret que les rubriques. */
+  .listes { display: flex; gap: 6px; margin-bottom: 12px; }
+  .listes a { flex: 1; min-height: 40px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border-radius: 999px; text-decoration: none; font-size: .86rem; font-weight: 600; white-space: nowrap; color: var(--discret); background: var(--carte); border: 1px solid var(--bord); }
+  .listes a.actif { color: var(--lien); border-color: var(--lien); box-shadow: inset 0 0 0 1px var(--lien); }
+  .listes a small { font-size: .78rem; font-weight: 700; }
+  main { padding: 12px 16px 130px; }
+  a { color: var(--lien); }
+  .carte { background: var(--carte); border: 1px solid var(--trait); border-radius: 14px; padding: 12px 14px; margin: 8px 0; }
+  a.carte { display: block; color: inherit; text-decoration: none; }
+  .titre { font-weight: 600; overflow-wrap: anywhere; }
+  .sous { color: var(--discret); font-size: .88rem; margin-top: 2px; overflow-wrap: anywhere; }
+  .puce { display: inline-block; font-size: .78rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--gris-fond); color: var(--gris); white-space: nowrap; }
+  .titre .puce { margin-left: 6px; }
+  .puce.alerte { background: var(--rouge-fond); color: var(--rouge); } .puce.ok { background: var(--vert-fond); color: var(--vert); }
+  .puce.reserve { background: var(--ambre-fond); color: var(--ambre); }
+  .alerte { color: var(--rouge); } .ok { color: var(--vert); }
+  button, .bouton { font: inherit; border: 1px solid var(--bord); background: var(--carte); color: var(--texte); border-radius: 12px; padding: 8px 12px; cursor: pointer; }
+  button.principal, a.principal { background: var(--accent); color: var(--accent-texte); border-color: var(--accent); font-weight: 600; }
+  button.danger { color: var(--rouge); }
+  button:disabled { opacity: .5; cursor: default; }
+  .petit { padding: 4px 10px; font-size: .88rem; }
+  .haut { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-weight: 600; text-decoration: none; }
+  a.bouton { text-decoration: none; display: inline-block; }
+  a.bouton.haut { display: inline-flex; }
+  .large { flex: 1; min-width: 0; }
+  .plat { display: flex; gap: 12px; align-items: center; }
+  .plat > .large { cursor: pointer; }
+  input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); flex: none; margin: 0; }
+  ul.simple { margin: 6px 0; padding-left: 20px; }
+  input[type=text], input[type=number], input[type=search], input[type=url], input[type=date] {
+    font: inherit; width: 100%; min-height: 44px; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--bord); background: var(--carte); color: var(--texte);
+  }
+  label { display: block; font-size: .85rem; color: var(--discret); margin: 10px 0 4px; }
+  label.cache { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); margin: 0; }
+  .ligne { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .ligne > .large { min-width: 180px; }
+  .actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  .actions.creer { margin-top: 0; }
+  .actions.creer .haut { flex: 1 1 auto; white-space: nowrap; }
+  @media (max-width: 479px) { .actions.creer .haut { padding: 0 8px; font-size: .88rem; } }
+  .qte { display: inline-flex; align-items: center; border: 1px solid var(--bord); border-radius: 10px; overflow: hidden; }
+  .qte button { border: 0; border-radius: 0; padding: 4px 11px; } .qte span { min-width: 26px; text-align: center; }
+  .resultat { display: block; width: 100%; text-align: left; margin: 6px 0; }
+  .aide { color: var(--discret); font-size: .9rem; }
+
+  /* Vignettes de produits */
+  .grille { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .tuile { background: var(--carte); border: 1px solid var(--trait); border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .photo { position: relative; height: 112px; border-radius: 10px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden; color: #8b95a3; flex: none; }
+  .photo.vide { background: var(--creux); }
+  .photo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .tuile.indispo .photo img { opacity: .45; }
+  .badge { position: absolute; top: 6px; font-size: .75rem; line-height: 1.3; font-weight: 700; padding: 2px 7px; border-radius: 999px; max-width: calc(100% - 44px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge.promo { left: 6px; color: var(--promo); background: var(--promo-fond); }
+  .badge.nombre { right: 6px; min-width: 24px; text-align: center; color: var(--accent-texte); background: var(--accent); font-size: .82rem; }
+  .photo.zoomable { cursor: zoom-in; }
+  .photo.zoomable:focus-visible { outline: 2px solid var(--lien); outline-offset: 2px; }
+  /* Zoom : au survol de la souris, une grande photo flotte à côté de la vignette ; au doigt ou au clic, elle s'ouvre en grand. */
+  #loupe { position: fixed; z-index: 5; width: 360px; height: 360px; padding: 8px; border-radius: 16px; background: #fff; box-shadow: 0 10px 40px rgba(0, 0, 0, .35); border: 1px solid var(--trait); pointer-events: none; display: none; }
+  #loupe.visible { display: block; }
+  #loupe img, #zoom .grande img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #zoom { position: fixed; inset: 0; z-index: 6; background: rgba(0, 0, 0, .62); display: none; align-items: center; justify-content: center; padding: 16px; }
+  #zoom.visible { display: flex; }
+  #zoom .fenetre { background: var(--carte); color: var(--texte); border-radius: 18px; padding: 14px; width: min(100%, 440px); max-height: 100%; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+  #zoom .grande { background: #fff; border-radius: 12px; aspect-ratio: 1; padding: 8px; }
+  #zoom .nom { height: auto; display: block; font-size: 1rem; }
+  /* Tout le magasin */
+  .rayons { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  a.rayon-carte { display: flex; flex-direction: column; gap: 6px; padding: 10px; margin: 0; }
+  a.rayon-carte .photo { height: 84px; }
+  a.rayon-carte .photo img { object-fit: cover; }
+  .filtres { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin: 0 -16px 10px; padding-left: 16px; padding-right: 16px; scrollbar-width: none; }
+  .filtres::-webkit-scrollbar { display: none; }
+  .filtres button { flex: none; min-height: 40px; border-radius: 999px; font-size: .85rem; font-weight: 600; white-space: nowrap; }
+  .filtres button.actif { background: var(--accent); border-color: var(--accent); color: var(--accent-texte); }
+  .nom { font-size: .88rem; line-height: 1.3; font-weight: 600; height: 3.9em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  .detail { font-size: .76rem; line-height: 1.35; color: var(--discret); min-height: 1.35em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .detail.offre, .detail.legende { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .detail.offre { color: var(--promo); }
+  .prix { font-size: 1.05rem; font-weight: 700; display: flex; align-items: baseline; gap: 6px; }
+  .prix s { font-size: .8rem; font-weight: 500; color: var(--discret); }
+  .prix .flou { font-size: .8rem; font-weight: 500; color: var(--discret); }
+  /* Prix d'aujourd'hui comparé à celui du dernier achat */
+  .ecart { font-size: .76rem; line-height: 1.3; font-weight: 600; display: flex; align-items: center; gap: 4px; }
+  .ecart.hausse { color: var(--rouge); } .ecart.baisse { color: var(--vert); }
+  /* Courbe du prix d'un produit : achats passés puis relevés quotidiens */
+  .courbe { display: block; flex: none; color: var(--discret); }
+  .courbe.monte { color: var(--rouge); } .courbe.descend { color: var(--vert); }
+  .prix .courbe { margin-left: auto; align-self: center; }
+  .evolution { display: flex; flex-direction: column; gap: 4px; }
+  .evolution .courbe { width: 100%; height: auto; }
+  .evolution .bornes { display: flex; justify-content: space-between; font-size: .75rem; color: var(--discret); }
+  .tuile > button.principal, .tuile > .pas, .tuile > .non { margin-top: auto; }
+  .pas { height: 44px; display: flex; align-items: center; justify-content: space-between; border: 1px solid var(--lien); border-radius: 12px; overflow: hidden; background: var(--carte); flex: none; }
+  .pas button { width: 44px; height: 42px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--lien); display: flex; align-items: center; justify-content: center; }
+  .pas span { min-width: 24px; text-align: center; font-weight: 700; }
+  .pas.neutre { border-color: var(--bord); }
+  .non { height: 44px; border-radius: 12px; background: var(--rouge-fond); color: var(--rouge); font-size: .88rem; font-weight: 600; display: flex; align-items: center; justify-content: center; }
+  button.plein { width: 100%; min-height: 44px; font-weight: 600; }
+
+  /* Plats */
+  .mets { display: flex; flex-direction: column; gap: 10px; padding: 14px; }
+  .mets h3 { margin: 0 4px 0 0; font-size: 1.05rem; display: inline; }
+  .vignettes { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .vignettes .photo { width: 46px; height: 46px; border-radius: 9px; }
+  .vignettes .photo.absent img { opacity: .4; }
+  .vignettes .reste { font-size: .82rem; font-weight: 600; color: var(--discret); padding-left: 2px; }
+  .choisi { flex: 1; min-height: 44px; border-radius: 12px; background: var(--vert-fond); color: var(--vert); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px; }
+
+  /* Menus de la semaine : un tableau, un jour par ligne, un repas par colonne */
+  .semaine { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .semaine .large { text-align: center; }
+  .semaine .titre { font-size: 1.15rem; }
+  .semaine .sous { margin: 0; }
+  .tableau { display: grid; grid-template-columns: 3.3rem repeat(3, minmax(0, 1fr)); background: var(--carte); border: 1px solid var(--bord); border-radius: 14px; overflow: hidden; }
+  .tableau > * { min-width: 0; border-top: 1px solid var(--trait); border-left: 1px solid var(--trait); }
+  .tableau > .col { border-top: 0; padding: 9px 4px; text-align: center; font-size: .8rem; font-weight: 600; color: var(--rubrique); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tableau > .coin, .tableau > .quand { border-left: 0; }
+  .col .bref { display: none; }
+  .quand { padding: 8px 2px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: .8rem; line-height: 1.4; text-align: center; }
+  .quand span { color: var(--discret); }
+  .quand.sam, .quand.sam span { color: var(--lien); }
+  .quand.dim, .quand.dim span { color: var(--rouge); }
+  .quand.auj { background: var(--accent); }
+  .quand.auj, .quand.auj span { color: var(--accent-texte); }
+  .case { display: flex; flex-direction: column; min-height: 72px; }
+  .case.auj { background: var(--creux); }
+  button.au-menu { width: 100%; min-height: 40px; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; padding: 6px 6px 5px; text-align: left; background: none; border: 0; border-radius: 0; font-size: .88rem; line-height: 1.25; }
+  .au-menu .nom-plat { flex: 1 1 5.5rem; min-width: 0; overflow-wrap: anywhere; }
+  .au-menu .nom-plat svg { vertical-align: -2px; margin-left: 4px; }
+  .au-menu .dans { color: var(--lien); } .au-menu .parti { color: var(--vert); }
+  .type { flex: none; display: inline-block; font-size: .66rem; line-height: 1; font-weight: 700; padding: 3px 6px 4px; border-radius: 999px; color: #fff; background: var(--type-autre); }
+  .type.principal { background: var(--type-principal); } .type.garniture { background: var(--type-garniture); }
+  button.ajout { flex: 1; width: 100%; min-height: 30px; display: flex; align-items: center; justify-content: center; padding: 0; background: none; border: 0; border-radius: 0; color: var(--discret); }
+  button.ajout svg { opacity: .45; }
+  button.ajout:hover svg, button.ajout:focus-visible svg { opacity: 1; color: var(--lien); }
+  button.au-menu:hover, button.au-menu:focus-visible { background: var(--gris-fond); }
+  .suivi { font-size: .92rem; line-height: 1.3; font-weight: 600; color: var(--discret); display: flex; align-items: center; gap: 6px; }
+  .suivi svg { flex: none; }
+  .suivi.dans { color: var(--lien); } .suivi.parti { color: var(--vert); }
+  .legende { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 2px 0; font-size: .8rem; color: var(--discret); }
+  .legende span { display: inline-flex; align-items: center; gap: 4px; }
+  .legende .dans svg { color: var(--lien); } .legende .parti svg { color: var(--vert); }
+  @media (max-width: 599px) {
+    /* Au téléphone, un petit-déjeuner où rien n'est noté de la semaine laisse sa place aux deux autres repas. */
+    .tableau.sans-matin { grid-template-columns: 3.3rem minmax(0, .56fr) minmax(0, 1fr) minmax(0, 1fr); }
+    .tableau > .col { padding: 9px 1px; font-size: .74rem; }
+    .col .long { display: none; } .col .bref { display: inline; }
+  }
+  .types { display: flex; gap: 6px; }
+  .types button { flex: 1; min-height: 40px; padding: 0 6px; font-size: .88rem; font-weight: 600; }
+  .types button.actif { color: #fff; border-color: transparent; background: var(--type-autre); }
+  .types button.actif.principal { background: var(--type-principal); } .types button.actif.garniture { background: var(--type-garniture); }
+  /* Fenêtre des menus : choisir un plat, ou ce qu'on fait d'un plat noté */
+  #feuille { position: fixed; inset: 0; z-index: 4; background: rgba(0, 0, 0, .62); display: none; align-items: flex-start; justify-content: center; padding: max(16px, env(safe-area-inset-top), min(10vh, 80px)) 16px 16px; }
+  #feuille.visible { display: flex; }
+  #feuille .fenetre { background: var(--carte); color: var(--texte); border-radius: 18px; padding: 14px; width: min(100%, 480px); max-height: 100%; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+  #feuille h2.rayon { margin: 12px 0 2px; }
+  #feuille .resultat { margin: 6px 0 0; }
+  #feuille .entete-feuille { display: flex; align-items: flex-start; gap: 8px; }
+  #feuille .entete-feuille .titre { font-size: 1.1rem; }
+  .creneaux { display: flex; flex-direction: column; gap: 6px; }
+  .creneaux > div { display: flex; align-items: center; gap: 6px; }
+  .creneaux > div > span { flex: none; width: 5.2rem; font-size: .9rem; }
+  .creneaux button { flex: 1; min-height: 40px; padding: 0 4px; font-size: .85rem; }
+  .creneaux button.actuel { background: var(--vert-fond); color: var(--vert); border-color: transparent; opacity: 1; }
+
+  /* Réserves : frigo, congélateur, placard */
+  .lieux { display: flex; gap: 6px; }
+  .lieux button { flex: 1; min-height: 40px; padding: 0 6px; font-size: .88rem; font-weight: 600; white-space: nowrap; }
+  .lieux button.actif { background: var(--accent); border-color: var(--accent); color: var(--accent-texte); }
+  button.fiche-reserve { text-align: left; background: none; border: 0; border-radius: 0; padding: 0; min-width: 0; color: inherit; }
+  .fiche-reserve .detail { white-space: normal; }
+  .rang .detail.presse { color: var(--ambre); font-weight: 600; } .rang .detail.passe { color: var(--rouge); font-weight: 600; }
+  .pastilles { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pastilles button { min-height: 36px; padding: 0 12px; border-radius: 999px; font-size: .85rem; font-weight: 600; }
+  .pastilles button.actif { background: var(--accent); border-color: var(--accent); color: var(--accent-texte); }
+  .pastilles button.presse:not(.actif) { border-color: var(--ambre); color: var(--ambre); }
+  .a-ranger { display: flex; flex-direction: column; }
+  .a-ranger > div { padding: 5px 0; border-top: 1px solid var(--trait); display: flex; align-items: center; gap: 8px; min-height: 48px; }
+  .a-ranger > div:first-child { border-top: 0; }
+  .a-ranger label.coche { margin: 0; font-size: .95rem; flex: 1; min-width: 0; }
+  .a-ranger select { flex: none; font: inherit; font-size: .88rem; font-weight: 600; min-height: 38px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--bord); background: var(--carte); color: var(--texte); }
+  .a-ranger select[hidden] { display: none; }
+  .a-ranger label.coche span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .a-ranger .non-range label.coche { color: var(--discret); }
+  .idee { display: flex; gap: 12px; align-items: center; }
+  .idee .photo { width: 72px; height: 72px; border-radius: 10px; }
+  .idee .photo img { object-fit: cover; }
+  .idee .actions { margin-top: 6px; }
+  .idee a.titre { display: block; text-decoration: none; }
+  .idee a.titre svg { vertical-align: -2px; }
+  #feuille .pied { position: sticky; bottom: -14px; margin: 0 -14px -14px; padding: 10px 14px 14px; background: var(--carte); border-top: 1px solid var(--trait); }
+  #feuille .resultat.plat { display: flex; }
+  #feuille .resultat.plat .titre { font-size: .92rem; }
+  .retire { display: flex; align-items: center; gap: 10px; background: var(--creux); border-color: transparent; }
+
+  /* Lignes de la sélection et du panier */
+  .lignes { padding: 0 12px; }
+  .rang { padding: 10px 0; border-top: 1px solid var(--trait); display: flex; flex-direction: column; gap: 8px; }
+  .rang:first-child { border-top: 0; }
+  .rang > .tete { display: flex; align-items: center; gap: 10px; }
+  .rang .photo { width: 52px; height: 52px; border-radius: 10px; }
+  .rang .nom { height: auto; -webkit-line-clamp: 3; }
+  .rang .pas { width: 116px; }
+  .mot { font-size: .82rem; line-height: 1.35; padding: 6px 10px; border-radius: 8px; background: var(--creux); color: var(--gris); }
+  .mot.souci { background: var(--ambre-fond); color: var(--ambre); }
+  .mot button { margin-left: 4px; }
+  .mot.encore { background: var(--ambre-fond); color: var(--ambre); }
+  /* Ce que le Drive propose à la place d'un produit */
+  .choix { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 2px 10px; border-left: 2px solid var(--trait); }
+  .choix .tete { display: flex; align-items: center; gap: 10px; }
+  .choix .photo { width: 46px; height: 46px; border-radius: 9px; }
+  .choix .nom { height: auto; }
+  .croix { width: 44px; height: 44px; flex: none; padding: 0; border: 0; background: none; color: var(--discret); display: flex; align-items: center; justify-content: center; }
+  .bilan { background: var(--vert-fond); border-color: transparent; }
+  .bilan .titre { color: var(--vert); display: flex; align-items: center; gap: 8px; }
+  .bilan.souci { background: var(--rouge-fond); } .bilan.souci .titre { color: var(--rouge); }
+  .bilan .sous { color: var(--texte); }
+  .alarme { background: var(--rouge-fond); border-color: transparent; color: var(--rouge); }
+  .alarme .sous { color: var(--rouge); }
+  .etapes { margin: 6px 0 0; padding-left: 20px; font-size: .9rem; }
+  .etapes li { margin: 3px 0; }
+  .total { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-weight: 700; margin-top: 12px; }
+
+  /* Barres du bas */
+  #barre, #bas { position: fixed; left: 0; right: 0; bottom: 0; background: var(--carte); border-top: 1px solid var(--trait); padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); display: none; }
+  #barre.visible, #bas.visible { display: block; }
+  #barre > div, #bas > div { display: flex; gap: 10px; align-items: center; }
+  #barre span { flex: 1; font-size: .9rem; display: flex; align-items: center; gap: 6px; color: var(--discret); }
+  #barre span.fait { color: var(--vert); font-weight: 600; } #barre span.panne { color: var(--rouge); }
+  #barre [hidden] { display: none; }
+  label.coche { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 1rem; color: var(--texte); }
+  label.coche input { width: 22px; height: 22px; flex: none; margin: 0; accent-color: var(--accent); }
+  .attente { margin: 0 0 12px; } .attente .sous { margin: 0 0 6px; } .attente .actions { margin-top: 0; }
+  button.plat-attente { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; border: 1px dashed var(--bord); border-radius: 999px; background: var(--carte); color: var(--texte); font-weight: 600; }
+  button.plat-attente .parti { color: var(--vert); display: inline-flex; }
+  .proposer { margin: 10px 0 12px; } .proposer .actions { margin-top: 0; } .proposer .aide { margin: 6px 0 0; }
+  #bas .compte { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #bas .compte b { font-size: 1rem; } #bas .compte span { font-size: .82rem; color: var(--discret); }
+  #bas .haut { padding: 0 16px; min-height: 48px; border-radius: 14px; white-space: nowrap; }
+  #info { position: fixed; left: 50%; transform: translateX(-50%); bottom: 92px; background: var(--texte); color: var(--fond); padding: 8px 14px; border-radius: 10px; font-size: .9rem; display: none; max-width: 90vw; z-index: 2; }
+  #info.visible { display: block; }
+</style>
+</head>
+<body>
+<header class="cadre">
+  <div class="entete">
+    <h1 id="titre">Faire mes courses</h1>
+    <a class="rond" id="vers-panier" href="#panier" aria-label="Panier du Drive"></a>
+    <button class="rond" id="theme" type="button" aria-label="Changer de thème"></button>
+  </div>
+  <p id="situation"></p>
+</header>
+<nav class="cadre" id="onglets" aria-label="Rubriques">
+  <a href="#menus" id="onglet-menus">Menus</a><a href="#reserves" id="onglet-reserves">Réserves</a><a href="#recettes" id="onglet-recettes">Recettes</a><a href="#racheter" id="onglet-produits">Produits</a>
+</nav>
+<main class="cadre" id="vue"><p class="aide">Chargement…</p></main>
+<div id="barre"><div class="cadre"><span id="etat-carnet" role="status"></span><button id="reessayer" type="button">Réessayer</button><button id="termine" type="button" class="principal">Terminé</button></div></div>
+<div id="bas"><div class="cadre"><div class="compte"><b id="bas-compte"></b><span id="bas-total"></span></div><span id="bas-action"></span></div></div>
+<div id="info" role="status"></div>
+<div id="loupe" aria-hidden="true"></div>
+<div id="feuille" role="dialog" aria-modal="true" aria-label="Fenêtre de saisie"></div>
+<div id="zoom" role="dialog" aria-modal="true" aria-label="Photo du produit"></div>
+<script>
+"use strict";
+let carnet = null;      // { recettes, besoins, courses, selection, panier, menus, reserves, etat, message }
+let lu = 0;             // quand le carnet a été reçu du service pour la dernière fois
+let sale = false;       // modifications du carnet que le service n'a pas encore enregistrées
+let versionCarnet = 0;  // augmente à chaque modification : dit si une réponse du service est encore à jour
+// Le carnet s'enregistre tout seul : minuterie d'attente, envoi en cours, dernière erreur, réponse du service au
+// dernier envoi (« recu », que l'écran reprend quand on quitte la recette), et sélection modifiée depuis cet envoi.
+const sauvegarde = { minuterie: null, enCours: null, erreur: "", recu: null, selChangee: false };
+const EDITEURS = ["recette", "besoin", "completer"]; // les écrans où l'on écrit dans le carnet
+let completer = { charge: false, enCours: false }; // écran « À compléter » : les propositions ont-elles été demandées au service ?
+let suite = null; // pense-bête pour lequel on part chercher un produit dans sa recette, depuis « À compléter »
+const nomme = (x) => Boolean(x?.nom?.trim());
+let proposition = null; // les dîners que Caddie vient de proposer : { lundi, ids, noms }
+let recherche = { q: "", achats: [], catalogue: null, enCours: false, erreur: "" };
+let rechangePour = null; // ingrédient qui attend un produit de rechange
+let aLaPlaceDe = null;   // pense-bête qui attend le produit qui le remplacera
+let lecture = false;     // une recette est en train d'être lue sur la page de son lien
+let rechercheBesoin = "";   // ce qui est tapé dans « Ajouter un produit » d'un besoin
+// Ce qui est choisi et pas encore envoyé au panier : { produits: [{ id, libelle, qte, prix, prixPromo, image, plat… }], plats: [noms] }.
+// Gardé par le service, donc commun au téléphone et à l'ordinateur.
+let sel = { produits: [], plats: [] };
+let chercher = { q: "", achats: [], catalogue: null, enCours: false, erreur: "" }; // recherche de l'écran des courses
+let envoi = null;           // { enCours, texte } pendant le remplissage, puis { bilan, panier, rappel } ou { erreur }
+let panierEnLecture = false;
+let releveEnCours = false;
+const retraits = new Set(); // lignes du panier en cours de retrait
+// Tout le magasin, lu rayon par rayon à la demande : { rayons, noeuds: { [id]: { familles, produits… } } }.
+const magasin = { rayons: null, noeuds: {}, enCours: null, erreur: "", filtre: {} };
+// Menus de la semaine : les jours passés qu'on a dépliés, la fenêtre ouverte ({ type: "ajout", jour, moment } pour
+// choisir un plat, { type: "plat", id, deplacer } pour un plat noté), et l'adresse des menus à retrouver quand on
+// en est parti écrire une recette.
+let feuille = null;
+let menusEnCours = false;
+let retourMenus = null;
+// Réserves, écran « Que cuisiner ? » : les recettes du carnet faisables (lues à la demande), ce qu'on cherche sur
+// le site de cuisine et ce qu'il a répondu ; « retire » garde le dernier article retiré, pour pouvoir le remettre.
+const cuisine = { recettes: null, enCours: false, erreur: "", toutes: false, q: "", prepare: false, idees: null, ideesEnCours: false, ideesErreur: "", tout: false, retire: null };
+let lieuAjout = "frigo";    // où l'on range ce qu'on ajoute : le dernier lieu choisi
+const mangesCoches = new Map(); // « repas/article » → coché ou non, dans les cartes « Mangé hier » (sinon : ce que le service propose)
+const tuiles = new Map();   // identifiant → { p, options } des vignettes affichées, pour n'en redessiner qu'une
+// Ce que le Drive dit aujourd'hui d'un produit sorti des habituels ou indisponible : identifiant → { enCours, erreur, r: { meme, autres }, ouvert }
+const drive = new Map();
+
+const $ = (id) => document.getElementById(id);
+/** Fabrique un élément : h("div", { class: "x", onclick: f }, enfants…). Le texte passe toujours par textContent. */
+function h(balise, attributs = {}, ...enfants) {
+  const e = document.createElement(balise);
+  for (const [k, v] of Object.entries(attributs)) {
+    if (v === false || v == null) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "class") e.className = v;
+    else if (k in e && k !== "list") e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  for (const c of enfants.flat(Infinity)) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+}
+const TRACES = {
+  plus: "M12 5v14M5 12h14", moins: "M5 12h14", croix: "M6 6l12 12M18 6L6 18", coche: "M5 12.5l4.5 4.5L19 7.5",
+  suite: "M9 6l6 6-6 6", retour: "M15 6l-6 6 6 6",
+  panier: "M3 4h2l2.4 11h10.2L20 7H6.3M9 20h.01M17 20h.01",
+  image: "M4 5h16v14H4zM4 16l4.5-4.5 3.5 3.5 2.5-2.5L20 18M9 9.5h.01",
+  lien: "M14 5h5v5M19 5l-8 8M11 7H6v11h11v-5",
+  rayons: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  monte: "M6 18L18 6M9 6h9v9", descend: "M6 6l12 12M18 9v9H9",
+  soleil: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+  lune: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z",
+  auto: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 7l5 5-5 5",
+};
+/** Pictogramme au trait (dessin de 24 × 24). */
+function icone(nom, taille = 20, epaisseur = 2) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", width: taille, height: taille, fill: "none", stroke: "currentColor", "stroke-width": epaisseur, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) s.setAttribute(k, v);
+  const trait = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  trait.setAttribute("d", TRACES[nom]);
+  s.append(trait);
+  return s;
+}
+const euros = (n) => (n == null ? null : n.toFixed(2).replace(".", ",") + " €");
+const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? "s" : ""}`;
+const court = (libelle) => libelle.replace(/\s+-\s*[^-]*$/, "").trim() || libelle;
+/** « 29/10/26 » pour une date « 2026-10-29 ». */
+const jourCourt = (date) => new Date(date + "T12:00:00").toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "2-digit" });
+/** « Dernier achat : 4,03 € le 29/10/26 », quand on connaît le prix payé la dernière fois. */
+const dernierAchat = (p) => (p.dernierPrix != null ? `Dernier achat : ${euros(p.dernierPrix)}` + (p.dernierAchat ? ` le ${jourCourt(p.dernierAchat)}` : "") : null);
+/**
+ * La courbe du prix d'un produit : ce qu'il a coûté à chaque achat, puis son prix en rayon relevé chaque jour.
+ * Petite (sur la vignette) : seulement s'il y a au moins trois points et que le prix a bougé. Grande (dans le zoom) :
+ * avec un rond par achat. Rouge quand le prix finit plus haut qu'il n'a commencé, verte dans l'autre sens.
+ */
+function courbe(points, largeur, hauteur, grande) {
+  if (!points || points.length < 3) return null;
+  const prix = points.map((x) => x.p);
+  const mini = Math.min(...prix), maxi = Math.max(...prix);
+  if (maxi - mini < 0.005) return null;
+  const t = points.map((x) => Date.parse(x.d + "T12:00:00"));
+  const duree = Math.max(1, t[t.length - 1] - t[0]);
+  const m = grande ? 8 : 2.5;
+  const X = (i) => m + ((t[i] - t[0]) / duree) * (largeur - 2 * m);
+  const Y = (v) => hauteur - m - ((v - mini) / (maxi - mini)) * (hauteur - 2 * m);
+  const NS = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(NS, "svg");
+  const sens = prix[prix.length - 1] > prix[0] + 0.005 ? " monte" : prix[prix.length - 1] < prix[0] - 0.005 ? " descend" : "";
+  for (const [k, v] of Object.entries({ viewBox: `0 0 ${largeur} ${hauteur}`, width: largeur, height: hauteur, class: "courbe" + sens, fill: "none", stroke: "currentColor", "stroke-width": grande ? 2 : 1.5, "stroke-linecap": "round", "stroke-linejoin": "round", role: "img", "aria-label": "Évolution du prix" })) s.setAttribute(k, v);
+  const trait = document.createElementNS(NS, "polyline");
+  trait.setAttribute("points", points.map((x, i) => `${X(i).toFixed(1)},${Y(x.p).toFixed(1)}`).join(" "));
+  s.append(trait);
+  const rond = (i, r, plein) => {
+    const c = document.createElementNS(NS, "circle");
+    for (const [k, v] of Object.entries({ cx: X(i).toFixed(1), cy: Y(points[i].p).toFixed(1), r, fill: plein ? "currentColor" : "var(--carte)" })) c.setAttribute(k, v);
+    s.append(c);
+  };
+  if (grande) points.forEach((x, i) => x.a && rond(i, 3, false));
+  rond(points.length - 1, grande ? 4 : 2.2, true);
+  return s;
+}
+
+/** Dans le zoom : la grande courbe du prix, ses dates, et un résumé en une phrase. */
+function evolution(p) {
+  const points = p?.tendance ?? [];
+  if (!points.length) return null;
+  const prix = points.map((x) => x.p);
+  const mini = Math.min(...prix), maxi = Math.max(...prix), premier = points[0], dernier = points[points.length - 1];
+  const achats = points.filter((x) => x.a).length;
+  const depuis = `depuis le ${jourCourt(premier.d)}`;
+  if (maxi - mini < 0.005) {
+    return h("div", { class: "sous", style: "margin: 0" }, points.length > 1 ? `Prix inchangé ${depuis} (${pluriel(achats, "achat")}) : ${euros(dernier.p)}.` : `Un seul prix connu pour l'instant : ${euros(dernier.p)} le ${jourCourt(premier.d)}.`);
+  }
+  const variation = Math.round((100 * (dernier.p - premier.p)) / premier.p);
+  // Tendance : la droite qui passe au plus près des points (au moins cinq, sur deux mois ou plus), en euros par mois,
+  // et le prix qu'elle donne dans trente jours. C'est une estimation, pas une prévision du magasin.
+  const jours = points.map((x) => Date.parse(x.d + "T12:00:00") / 86_400_000);
+  let phrase = null;
+  if (points.length >= 5 && jours[jours.length - 1] - jours[0] >= 60) {
+    const n = points.length, mx = jours.reduce((s, v) => s + v, 0) / n, my = prix.reduce((s, v) => s + v, 0) / n;
+    const pente = jours.reduce((s, v, i) => s + (v - mx) * (prix[i] - my), 0) / jours.reduce((s, v) => s + (v - mx) ** 2, 0);
+    const parMois = pente * 30;
+    const dans30 = Math.max(0, my + pente * (jours[jours.length - 1] + 30 - mx));
+    phrase = Math.abs(parMois) < 0.005
+      ? "Tendance : stable."
+      : `Tendance : ${parMois > 0 ? "+" : "−"}${euros(Math.abs(parMois))} par mois. À ce rythme, environ ${euros(dans30)} dans un mois (estimation).`;
+  }
+  return h("div", { class: "evolution" },
+    h("div", { class: "titre", style: "font-size: .9rem" }, "Évolution du prix"),
+    courbe(points, 400, 120, true),
+    h("div", { class: "bornes" }, h("span", {}, jourCourt(premier.d)), h("span", {}, jourCourt(dernier.d))),
+    h("div", { class: "sous", style: "margin: 0" },
+      `${pluriel(achats, "achat")} ${depuis} · de ${euros(premier.p)} à ${euros(dernier.p)}` + (variation ? ` (${variation > 0 ? "+" : "−"}${Math.abs(variation)} %)` : "") +
+      ` · au plus bas ${euros(mini)}, au plus haut ${euros(maxi)}.`),
+    phrase && h("div", { class: "sous", style: "margin: 0; color: var(--texte)" }, phrase),
+    h("div", { class: "sous", style: "margin: 0" }, "Un rond par achat ; ensuite le prix en rayon, relevé chaque jour."));
+}
+
+/** La ligne « En hausse : +0,30 € » ou « En baisse : −0,20 € » sous le prix : son écart avec le dernier achat. */
+function ecartPrix(p) {
+  if (p.ecartPrix == null || Math.abs(p.ecartPrix) < 0.01) return null;
+  const hausse = p.ecartPrix > 0;
+  return h("div", { class: "ecart " + (hausse ? "hausse" : "baisse"), title: `Prix en ${hausse ? "hausse" : "baisse"} depuis ton dernier achat. ${dernierAchat(p)}` },
+    icone(hausse ? "monte" : "descend", 14, 2.6), `En ${hausse ? "hausse" : "baisse"} : ${hausse ? "+" : "−"}${euros(Math.abs(p.ecartPrix)).replace(" ", "\u00a0")}`);
+}
+
+function dire(texte) {
+  $("info").textContent = texte;
+  $("info").classList.add("visible");
+  clearTimeout(dire.minuterie);
+  dire.minuterie = setTimeout(() => $("info").classList.remove("visible"), 3500);
+}
+/** Le carnet vient de changer dans l'écran : il sera enregistré tout seul dès qu'on s'arrête un instant. */
+function salir() {
+  sale = true;
+  versionCarnet++;
+  sauvegarde.recu = null;
+  clearTimeout(sauvegarde.minuterie);
+  sauvegarde.minuterie = setTimeout(sauverCarnet, 1200);
+  afficherBas();
+}
+async function api(chemin, options) {
+  const r = await fetch(chemin, options);
+  const corps = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(corps.erreur || `erreur ${r.status}`);
+  return corps;
+}
+const json = (methode, corps) => ({ method: methode, headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps) });
+
+function recevoir(nouveau) {
+  const [vue, n] = route();
+  const liste = { recette: "recettes", besoin: "besoins" }[vue];
+  const ouvert = liste && carnet ? carnet[liste][Number(n)] : null;
+  // Une recette ou un besoin qu'on vient de créer et qui n'a pas encore de nom n'existe que dans l'écran : on le garde.
+  const sansNom = (l) => (carnet?.[l] ?? []).filter((x) => !nomme(x));
+  const gardes = { recettes: sansNom("recettes"), besoins: sansNom("besoins") };
+  carnet = nouveau;
+  carnet.recettes.push(...gardes.recettes);
+  carnet.besoins.push(...gardes.besoins);
+  // Le service range les recettes par nom : celle qu'on a sous les yeux a pu changer de rang.
+  if (ouvert) {
+    const rang = nomme(ouvert) ? carnet[liste].findIndex((x) => cleNom(x.nom) === cleNom(ouvert.nom)) : carnet[liste].indexOf(ouvert);
+    if (rang < 0) location.hash = liste === "recettes" ? "recettes" : "familles";
+    else if (rang !== Number(n)) history.replaceState(null, "", `#${vue}/${rang}`);
+  }
+  lu = Date.now();
+  sel = { produits: (carnet.selection?.produits ?? []).map((x) => ({ ...x })), plats: [...(carnet.selection?.plats ?? [])] };
+}
+
+async function charger() {
+  try {
+    recevoir(await api("api/carnet"));
+    sale = false;
+    afficher();
+    montrerOnglet();
+  } catch (e) {
+    $("vue").replaceChildren(h("p", { class: "alerte" }, "Impossible de lire le carnet : " + e.message));
+  }
+}
+
+/** Le carnet tel qu'on l'envoie au service. Une recette ou un besoin sans nom attend d'en avoir un. */
+const corpsCarnet = () => ({
+  recettes: carnet.recettes.filter(nomme).map((r) => ({
+    nom: r.nom, personnes: r.personnes, brouillon: r.brouillon, proposer: r.proposer !== false, lien: r.lien, source: r.source,
+    ingredients: r.ingredients.map((i) =>
+      i.texte != null
+        ? { texte: i.texte, placard: i.placard }
+        : { choix: i.choix.map((c) => ({ libelle: c.libelle, id: c.id })), qte: i.qte, placard: i.placard },
+    ),
+  })),
+  besoins: carnet.besoins.filter(nomme).map((b) => ({ nom: b.nom, produits: b.produits.map((p) => p.libelle) })),
+});
+
+/**
+ * Enregistre le carnet s'il a changé. Appelé tout seul un instant après chaque modification, et tout de suite quand
+ * on quitte une recette. Rend une promesse tenue quand l'envoi est fini, réussi ou non (« sale » dit lequel).
+ */
+function sauverCarnet() {
+  clearTimeout(sauvegarde.minuterie);
+  sauvegarde.minuterie = null;
+  if (!sale || !carnet) return Promise.resolve();
+  if (sauvegarde.enCours) return sauvegarde.enCours.then(sauverCarnet);
+  const version = versionCarnet;
+  sauvegarde.enCours = (async () => {
+    try {
+      await selectionAJour();
+      sauvegarde.selChangee = false;
+      const recu = await api("api/carnet", json("PUT", corpsCarnet()));
+      sauvegarde.erreur = "";
+      if (version === versionCarnet) {
+        sale = false;
+        sauvegarde.recu = recu;
+      }
+    } catch (e) {
+      sauvegarde.erreur = e.message;
+      // Le service n'a pas répondu (réseau) : nouvel essai tout seul. Un refus (deux recettes du même nom) attend
+      // qu'on corrige.
+      if (e instanceof TypeError && version === versionCarnet) sauvegarde.minuterie = setTimeout(sauverCarnet, 8000);
+    }
+    sauvegarde.enCours = null;
+    if (sale && version !== versionCarnet && !sauvegarde.minuterie) sauvegarde.minuterie = setTimeout(sauverCarnet, 600);
+    adopter();
+    afficherBas();
+  })();
+  afficherBas();
+  return sauvegarde.enCours;
+}
+
+/**
+ * Hors d'une recette ou d'un besoin en cours d'écriture, l'écran reprend ce que le service a rendu au dernier
+ * enregistrement : recettes rangées, articles de chaque plat, menus et sélection. Jamais pendant qu'on écrit : ce
+ * qu'on a sous les doigts appartient au carnet de l'écran, et le service ne fait que le recevoir.
+ */
+function adopter() {
+  if (!sauvegarde.recu || sale || EDITEURS.includes(route()[0])) return;
+  const avant = new Set(carnet.menus.repas.filter((x) => x.courses === "selection").map((x) => x.id));
+  // Un produit ajouté à la sélection pendant l'envoi : c'est la sélection de l'écran qui fait foi.
+  const maSelection = sauvegarde.selChangee ? sel : null;
+  // Les réserves ne passent pas par le carnet : celles de l'écran sont au moins aussi récentes que cette réponse.
+  const mesReserves = carnet.reserves;
+  recevoir(sauvegarde.recu);
+  sauvegarde.recu = null;
+  if (maSelection) sel = maSelection;
+  if (mesReserves) carnet.reserves = mesReserves;
+  // Un plat noté au menu dont on vient d'écrire la recette : le service a mis ses ingrédients dans la sélection.
+  const pris = [...new Set(carnet.menus.repas.filter((x) => x.courses === "selection" && !avant.has(x.id)).map((x) => x.nom))];
+  if (pris.length) dire(`${pris.join(", ")} : ingrédients ajoutés à ta sélection.`);
+  afficher();
+}
+
+/** En quittant une recette ou un besoin resté sans nom : vide, il disparaît ; commencé, il reçoit un nom pour ne pas être perdu. */
+function rangerLesSansNom() {
+  if (!carnet) return;
+  const [vue, n] = route();
+  const cas = [
+    ["recettes", "recette", "Recette sans nom", (r) => !r.ingredients.length && !r.lien],
+    ["besoins", "besoin", "Besoin sans nom", (b) => !b.produits.length],
+  ];
+  for (const [liste, ecran, defaut, vide] of cas) {
+    const ouvert = vue === ecran ? carnet[liste][Number(n)] : null;
+    for (const x of carnet[liste].filter((y) => !nomme(y) && y !== ouvert)) {
+      if (vide(x)) {
+        carnet[liste].splice(carnet[liste].indexOf(x), 1);
+        continue;
+      }
+      let nom = defaut;
+      for (let i = 2; carnet[liste].some((y) => cleNom(y.nom) === cleNom(nom)); i++) nom = `${defaut} ${i}`;
+      x.nom = nom;
+      salir();
+      dire(`Gardé sous le nom « ${nom} » : pense à lui en donner un.`);
+    }
+  }
+}
+
+// ------------------------------------------------------------ thème
+
+function theme(suivant) {
+  let choix = "auto";
+  try { choix = localStorage.getItem("caddie-theme") || "auto"; } catch {}
+  if (suivant) {
+    choix = { auto: "sombre", sombre: "clair", clair: "auto" }[choix];
+    try { localStorage.setItem("caddie-theme", choix); } catch {}
+    dire({ auto: "Thème : celui de l'appareil", sombre: "Thème sombre", clair: "Thème clair" }[choix]);
+  }
+  const sombre = choix === "sombre" || (choix === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = sombre ? "sombre" : "clair";
+  $("theme").replaceChildren(icone({ auto: "auto", sombre: "lune", clair: "soleil" }[choix]));
+  $("theme").title = { auto: "Thème : celui de l'appareil", sombre: "Thème sombre", clair: "Thème clair" }[choix];
+}
+
+// ------------------------------------------------------------ sélection
+
+const entree = (id) => sel.produits.find((x) => x.id === String(id));
+const RECENT_J = 7; // un ingrédient acheté depuis moins longtemps est signalé dans la sélection : « tu en as peut-être encore »
+const prixDe = (x) => x.prixPromo ?? x.prix ?? null;
+function compte() {
+  let articles = 0, total = 0, sansPrix = 0;
+  for (const x of sel.produits) {
+    articles += x.qte;
+    if (prixDe(x) == null) sansPrix++;
+    else total += x.qte * prixDe(x);
+  }
+  return { articles, total, sansPrix };
+}
+function sauverSelection() {
+  sauvegarde.selChangee = true;
+  clearTimeout(sauverSelection.minuterie);
+  sauverSelection.minuterie = setTimeout(envoyerSelection, 500);
+}
+function envoyerSelection() {
+  clearTimeout(sauverSelection.minuterie);
+  sauverSelection.minuterie = null;
+  const corps = { produits: sel.produits.map((x) => ({ id: x.id, libelle: x.libelle, qte: x.qte, prix: prixDe(x), plat: x.plat ?? null })), plats: sel.plats };
+  sauverSelection.enCours = api("api/selection", json("PUT", corps))
+    .then((r) => {
+      // Un plat sorti de la sélection : le service rend les menus, où ce plat n'est plus « dans ta sélection ».
+      if (!r.menus || !carnet) return;
+      carnet.menus = r.menus;
+      if (route()[0] === "menus") afficher();
+    })
+    .catch((e) => dire("Sélection non enregistrée : " + e.message));
+  return sauverSelection.enCours;
+}
+/** Attend que le service ait la sélection de l'écran : à faire avant de lui demander quoi que ce soit qui la touche. */
+async function selectionAJour() {
+  if (sauverSelection.minuterie) envoyerSelection();
+  await sauverSelection.enCours;
+}
+/** Fixe la quantité d'un produit dans la sélection (0 : il en sort). */
+function poser(p, qte, plat) {
+  const e = entree(p.id);
+  if (qte <= 0) {
+    if (e) sel.produits.splice(sel.produits.indexOf(e), 1);
+  } else if (e) {
+    e.qte = Math.min(30, qte);
+  } else {
+    sel.produits.push({
+      id: String(p.id), libelle: p.libelle, qte: Math.min(30, qte), prix: p.prix ?? null, prixPromo: p.prixPromo ?? null,
+      image: p.image ?? null, url: p.url ?? null, lot: p.lot ?? null, prixUnite: p.prixUnite ?? null, habituel: p.habituel, plat: plat ?? null,
+      tendance: p.tendance ?? [], dernierPrix: p.dernierPrix ?? null, dernierAchat: p.dernierAchat ?? null, ecartPrix: p.ecartPrix ?? null,
+    });
+  }
+  sauverSelection();
+}
+/** Change la quantité depuis une vignette ou une ligne, puis ne redessine que ce qui a bougé. */
+function changer(p, qte) {
+  poser(p, qte);
+  const [vue] = route();
+  if (vue === "selection") return afficher();
+  redessiner(p.id);
+  afficherBas();
+}
+
+/** Ce qu'un plat apporte : à envoyer, indisponible en ce moment, à choisir soi-même, déjà en réserve. */
+function lignesPlat(r) {
+  const l = r.lignes ?? [];
+  return {
+    envoyer: l.filter((x) => !x.placard && x.id && x.dispo !== false),
+    indispo: l.filter((x) => !x.placard && x.id && x.dispo === false),
+    aChoisir: l.filter((x) => !x.placard && x.texte),
+    reserve: l.filter((x) => x.placard),
+  };
+}
+function basculerPlat(r) {
+  const { envoyer } = lignesPlat(r);
+  if (sel.plats.includes(r.nom)) {
+    sel.plats.splice(sel.plats.indexOf(r.nom), 1);
+    for (const l of envoyer) {
+      const e = entree(l.id);
+      if (e) poser(l, e.qte - l.qte);
+    }
+  } else {
+    sel.plats.push(r.nom);
+    for (const l of envoyer) poser(l, (entree(l.id)?.qte ?? 0) + l.qte, r.nom);
+  }
+  sauverSelection();
+  afficher();
+}
+
+// ------------------------------------------------------------ affichage
+
+// Sans adresse, l'écran s'ouvre sur les menus (demandé) : la première rubrique de la barre.
+const route = () => (location.hash.slice(1) || "menus").split("/");
+// Dans l'ordre de la barre (demandé) : ce qu'on prépare d'abord, les produits ensuite. « Produits » réunit trois
+// listes, chacune à son adresse (#racheter, #promos, #besoins), qu'on choisit sous le champ de recherche.
+const ONGLETS = ["menus", "reserves", "recettes", "produits"];
+const PRODUITS = [["racheter", "À racheter"], ["promos", "Promos"], ["besoins", "Besoins"]];
+const estProduits = (vue) => PRODUITS.some(([liste]) => liste === vue);
+const ongletDe = (vue) => (estProduits(vue) ? "produits" : vue);
+const RUBRIQUES = [...ONGLETS, ...PRODUITS.map(([liste]) => liste)];
+const COURSES = [...RUBRIQUES, "magasin"]; // les écrans où l'on choisit : onglets et barre de la sélection visibles
+
+function afficher() {
+  if (!carnet) return;
+  const [vue, n] = route();
+  const courses = COURSES.includes(vue);
+  $("titre").textContent = vue === "magasin" ? "Tout le magasin" : vue === "reserves" ? (n === "cuisiner" ? "Que cuisiner ?" : "Mes réserves") : courses ? "Faire mes courses" : vue === "selection" ? "Ma sélection" : vue === "panier" ? "Panier du Drive" : "Mon carnet";
+  $("onglets").style.display = courses ? "" : "none";
+  for (const o of ONGLETS) $("onglet-" + o).classList.toggle("actif", o === ongletDe(vue));
+  const c = carnet.courses;
+  const nombre = (id, n) => { const a = $("onglet-" + id); a.querySelector("small")?.remove(); if (n) a.append(h("small", {}, n)); };
+  nombre("produits", c.aRacheter.length);
+  nombre("reserves", aFinirVite().length + (carnet.reserves?.manges?.length ?? 0));
+  afficherSituation();
+  const articlesPanier = carnet.panier?.articles ?? 0;
+  // replaceChildren écrit « false » si on lui passe une valeur vide : on ne lui donne que des éléments.
+  $("vers-panier").replaceChildren(...[icone("panier", 22), articlesPanier > 0 && h("span", { class: "pastille" }, articlesPanier)].filter(Boolean));
+  $("vers-panier").setAttribute("aria-label", articlesPanier ? `Panier du Drive : ${pluriel(articlesPanier, "article")}` : "Panier du Drive : vide");
+  tuiles.clear();
+  const recette = vue === "recette" ? carnet.recettes[Number(n)] : null;
+  const besoin = vue === "besoin" ? carnet.besoins[Number(n)] : null;
+  // h() aplatit les listes et écarte les valeurs vides, ce que replaceChildren ne fait pas.
+  $("vue").replaceChildren(h("div", {},
+    recette ? vueRecette(recette, Number(n))
+      : besoin ? vueBesoin(besoin, Number(n))
+      : vue === "familles" ? vueBesoins()
+      : vue === "selection" ? vueSelection()
+      : vue === "panier" ? vuePanier()
+      : vue === "recettes" ? vuePlats()
+      : vue === "completer" ? vueCompleter()
+      : vue === "menus" ? vueMenus(n)
+      : vue === "reserves" ? vueReserves(n)
+      : vue === "magasin" ? vueMagasin(n)
+      : vueProduits(estProduits(vue) ? vue : "racheter")));
+  afficherBas();
+}
+
+/** Fait glisser la barre des rubriques jusqu'à celle qui est ouverte (sans toucher au défilement de la page). */
+function montrerOnglet() {
+  const a = $("onglet-" + ongletDe(route()[0]));
+  const barre = $("onglets");
+  if (!a || !barre.clientWidth) return;
+  if (a.offsetLeft - barre.offsetLeft < barre.scrollLeft) barre.scrollLeft = a.offsetLeft - barre.offsetLeft - 16;
+  else if (a.offsetLeft - barre.offsetLeft + a.offsetWidth > barre.scrollLeft + barre.clientWidth) barre.scrollLeft = a.offsetLeft - barre.offsetLeft + a.offsetWidth - barre.clientWidth + 16;
+}
+
+function afficherSituation() {
+  const etats = { ok: "connecté au Drive", session_expiree: "compte déconnecté", captcha: "vérification demandée", bloque: "refusé par le Drive", erreur: "relevé en panne", demarrage: "démarrage" };
+  const releve = carnet.courses.releve && quand(carnet.courses.releve);
+  $("situation").replaceChildren(...[
+    h("span", { class: "puce " + (carnet.etat === "ok" ? "ok" : "alerte") }, etats[carnet.etat] ?? carnet.etat),
+    releve && h("span", {}, "prix relevés " + releve),
+    h("button", { type: "button", onclick: actualiser, disabled: releveEnCours }, releveEnCours ? "Relevé en cours…" : "Actualiser"),
+  ].filter(Boolean));
+}
+
+/** La barre du bas : dans une recette, où en est son enregistrement ; sinon le compte de la sélection et l'action suivante. */
+function afficherBas() {
+  const [vue, n] = route();
+  const ouvert = !carnet ? null : vue === "recette" ? carnet.recettes[Number(n)] : vue === "besoin" ? carnet.besoins[Number(n)] : null;
+  const panne = Boolean(sale && sauvegarde.erreur && !sauvegarde.enCours);
+  const barre = Boolean(ouvert) || panne;
+  $("barre").classList.toggle("visible", barre);
+  if (barre) {
+    const fait = !sale && nomme(ouvert);
+    const texte = ouvert && !nomme(ouvert) ? `Donne un nom ${vue === "recette" ? "au plat" : "au besoin"} : il sera enregistré tout seul.`
+      : panne ? "Pas encore enregistré : " + sauvegarde.erreur
+      : sale ? "Enregistrement…" : "Enregistré";
+    $("etat-carnet").replaceChildren(...[fait && icone("coche", 18, 2.6), texte].filter(Boolean));
+    $("etat-carnet").className = panne ? "panne" : fait ? "fait" : "";
+    $("reessayer").hidden = !panne;
+    $("termine").hidden = !ouvert;
+  }
+  const { articles, total, sansPrix } = compte();
+  const courses = COURSES.includes(vue);
+  const montrer = !barre && !envoi?.enCours && ((courses && articles > 0) || (vue === "selection" && articles > 0));
+  $("bas").classList.toggle("visible", montrer);
+  if (!montrer) return;
+  $("bas-compte").textContent = pluriel(articles, "article");
+  $("bas-total").textContent = "environ " + euros(total) + (sansPrix ? ` · hors ${sansPrix} sans prix connu` : "");
+  $("bas-action").replaceChildren(vue === "selection"
+    ? h("button", { class: "principal haut", type: "button", onclick: mettreAuPanier }, icone("panier"), "Envoyer au Drive")
+    : h("a", { class: "bouton principal haut", href: "#selection" }, "Voir ma sélection", icone("suite", 18, 2.4)));
+}
+
+/** « 16/11 à 21:27 », ou seulement l'heure si c'est aujourd'hui. */
+function quand(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return null;
+  const heure = d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? `à ${heure}` : `le ${d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" })} à ${heure}`;
+}
+
+async function actualiser() {
+  if (sale) await sauverCarnet();
+  releveEnCours = true;
+  afficherSituation();
+  try {
+    const releve = await api("api/actualiser", { method: "POST" });
+    // La sélection de l'écran fait foi : un produit ajouté pendant le relevé n'a peut-être pas encore été enregistré.
+    const garde = sel;
+    recevoir(releve);
+    sel = garde;
+    if (carnet.etat !== "ok" && carnet.message) dire(carnet.message);
+    else dire("Prix, disponibilité et panier relus.");
+  } catch (e) {
+    dire("Relevé impossible : " + e.message);
+  }
+  releveEnCours = false;
+  afficher();
+}
+
+// ------------------------------------------------------------ vignettes
+
+function photo(p) {
+  return p.image
+    ? h("img", { src: p.image, alt: "", loading: "lazy", referrerPolicy: "no-referrer", onerror: (e) => { e.target.replaceWith(icone("image", 30, 1.4)); } })
+    : icone("image", 30, 1.4);
+}
+/**
+ * Le cadre de la photo d'un produit. Avec une photo, il se zoome : survol à la souris, appui au doigt ou au clavier.
+ * Le nom, le prix et la fiche du produit sont gardés sur le cadre pour la fenêtre de zoom.
+ */
+function cadre(p, classe = "", ...enfants) {
+  // « fixe » : la photo est dans un bouton, l'appui appartient au bouton ; seul le survol zoome.
+  const zoom = Boolean(p.image) && !classe.includes("fixe");
+  const e = h("div", {
+    class: "photo" + (zoom ? " zoomable" : p.image ? "" : " vide") + (classe ? " " + classe : ""),
+    "data-image": p.image ?? null, "data-nom": p.libelle ?? null, "data-fiche": p.url ?? null,
+    "data-prix": prixDe(p) != null ? euros(prixDe(p)) + (p.prixUnite ? " · " + p.prixUnite : "") : null,
+    "data-achat": [dernierAchat(p), p.ecartPrix != null && Math.abs(p.ecartPrix) >= 0.01 ? `prix en ${p.ecartPrix > 0 ? "hausse" : "baisse"} de ${euros(Math.abs(p.ecartPrix))} depuis` : null].filter(Boolean).join(" · ") || null,
+    tabindex: zoom ? 0 : null, role: zoom ? "button" : null, "aria-label": zoom ? "Agrandir la photo : " + (p.libelle ?? "") : null,
+  }, photo(p), ...enfants);
+  e.produit = p; // pour la courbe du prix dans la fenêtre de zoom
+  return e;
+}
+/** La grande photo d'un produit (350 px). Sur le Drive les photos vont par trois : la grande, la vignette, la miniature. */
+function grande(url) {
+  const m = /([?&]id=)(\d+)/.exec(url);
+  return m && /cat=p/.test(url) ? url.replace(m[0], m[1] + (Number(m[2]) - 1)).replace(/use=\w+/, "use=d") : url;
+}
+/** Une image qui montre la grande photo, et retombe sur la vignette si elle manque. */
+function imageGrande(vignette) {
+  return h("img", { src: grande(vignette), alt: "", referrerPolicy: "no-referrer", onerror: (e) => { if (e.target.src !== vignette) e.target.src = vignette; } });
+}
+function promoCourte(t) {
+  let m;
+  if ((m = /(\d+)\s*%\s*en Ticket/i.exec(t))) return `${m[1]} % en ticket`;
+  if ((m = /2\s*[èe]me.*?-\s*(\d+)\s*%/i.exec(t))) return `le 2e à −${m[1]} %`;
+  if ((m = /(\d+)\s*%/.exec(t))) return `−${m[1]} %`;
+  return "Promo";
+}
+function rythme(p) {
+  if (p.intervalle != null && p.depuis != null) return `tous les ~${Math.round(p.intervalle)} j · il y a ${p.depuis} j`;
+  if (p.achats > 0) return `acheté ${p.achats} fois`;
+  return "";
+}
+function pas(p, neutre) {
+  const n = entree(p.id)?.qte ?? 0;
+  return h("div", { class: "pas" + (neutre ? " neutre" : "") },
+    h("button", { type: "button", onclick: () => changer(p, n - 1), "aria-label": "En enlever un" }, icone("moins", 20, 2.4)),
+    h("span", {}, n),
+    h("button", { type: "button", onclick: () => changer(p, n + 1), "aria-label": "En ajouter un" }, icone("plus", 20, 2.4)));
+}
+
+/** Une vignette de produit : photo, nom, prix, et de quoi l'ajouter. « legende » remplace la ligne du rythme d'achat. */
+function tuile(p, options = {}) {
+  tuiles.set(String(p.id), { p, options });
+  const n = entree(p.id)?.qte ?? 0;
+  const indispo = p.dispo === false;
+  const habituelle = p.qteHabituelle > 1 ? p.qteHabituelle : 1;
+  return h("article", { class: "tuile" + (indispo ? " indispo" : ""), "data-produit": p.id },
+    cadre(p, "",
+      p.promo && h("span", { class: "badge promo" }, promoCourte(p.promo)),
+      n > 0 && h("span", { class: "badge nombre" }, n)),
+    h("div", { class: "nom" }, p.libelle),
+    h("div", { class: "detail" }, [p.prixUnite, p.lot].filter(Boolean).join(" · ")),
+    options.offre && p.promo ? h("div", { class: "detail offre" }, p.promo) : h("div", { class: "detail" + (options.legende ? " legende" : "") }, options.legende ?? rythme(p)),
+    h("div", { class: "prix" }, p.prixPromo != null ? [euros(p.prixPromo), h("s", {}, euros(p.prix))] : p.prix != null ? euros(p.prix) : h("span", { class: "flou" }, "prix sur le Drive"),
+      courbe(p.tendance, 58, 22, false)),
+    ecartPrix(p),
+    indispo ? h("div", { class: "non" }, "Indisponible")
+      : n > 0 ? pas(p)
+      : h("button", { class: "principal plein", type: "button", onclick: () => changer(p, habituelle) }, habituelle > 1 ? `Ajouter × ${habituelle}` : "Ajouter"));
+}
+function redessiner(id) {
+  const t = tuiles.get(String(id));
+  if (!t) return;
+  for (const e of document.querySelectorAll(`[data-produit="${CSS.escape(String(id))}"]`)) e.replaceWith(tuile(t.p, t.options));
+}
+
+/** Les produits rangés par rayon, dans l'ordre où le magasin les présente. */
+function parRayon(produits) {
+  const rayons = new Map();
+  for (const p of produits) {
+    const nom = p.rayon || "Autres";
+    if (!rayons.has(nom)) rayons.set(nom, []);
+    rayons.get(nom).push(p);
+  }
+  return [...rayons].flatMap(([nom, liste]) => [h("h2", { class: "rayon" }, nom), h("div", { class: "grille" }, liste.map((p) => tuile(p)))]);
+}
+
+function carteEtat() {
+  if (carnet.etat === "ok") return null;
+  // L'adresse du navigateur de la stack : le connecteur la donne dans son message quand il attend quelqu'un.
+  const lien = carnet.interface ?? /\((https?:\/\/[^\s)]+)\)/.exec(carnet.message ?? "")?.[1];
+  const attente = "En attendant, rien ne peut partir au Drive, mais tu peux continuer à préparer ta sélection.";
+  const cas = {
+    captcha: {
+      titre: "Le Drive demande une vérification",
+      texte: "Le site veut s'assurer qu'il n'a pas affaire à un robot : un petit puzzle à faire glisser. " + attente,
+      bouton: "Faire la vérification",
+      suite: "À faire depuis le Wi-Fi de la maison. Caddie repart tout seul dans les deux minutes qui suivent.",
+      sansLien: "Le puzzle est affiché dans le navigateur de la stack mcp-leclerc-drive. Une fois fait, Caddie repart tout seul en deux minutes.",
+    },
+    session_expiree: {
+      titre: "Le compte E.Leclerc est déconnecté",
+      texte: "Il faut se reconnecter au compte (adresse et mot de passe E.Leclerc). " + attente,
+      bouton: "Me reconnecter",
+      suite: "À faire depuis le Wi-Fi de la maison. Coche « Rester connecté ». Caddie repart tout seul dans les deux minutes qui suivent.",
+      sansLien: "La reconnexion se fait dans le navigateur de la stack mcp-leclerc-drive, case « Rester connecté » cochée. Caddie repart ensuite tout seul en deux minutes.",
+    },
+    bloque: { titre: "Le Drive refuse les demandes pour l'instant", texte: "Réessaie plus tard avec « Actualiser ». " + attente },
+  }[carnet.etat] ?? { titre: "Le Drive ne répond pas comme d'habitude", texte: carnet.message || "Le service signale un problème." };
+  return h("div", { class: "carte alarme" },
+    h("div", { class: "titre" }, cas.titre),
+    h("div", { class: "sous" }, cas.texte),
+    cas.bouton && lien && h("div", { class: "actions" }, h("a", { class: "bouton haut", href: lien, target: "_blank", rel: "noopener" }, icone("lien", 18, 2.2), cas.bouton)),
+    cas.bouton && h("div", { class: "sous" }, lien ? cas.suite : cas.sansLien),
+    h("div", { class: "sous" }, "Les prix et les disponibilités affichés datent du dernier relevé réussi."));
+}
+
+function carteDebut() {
+  let vu = false;
+  try { vu = localStorage.getItem("caddie-debut") === "vu"; } catch {}
+  if (vu) return null;
+  return h("div", { class: "carte" },
+    h("div", { class: "titre" }, "Comment ça marche"),
+    h("ol", { class: "etapes" },
+      h("li", {}, "Note les plats de la semaine dans Menus, et ajoute dans Produits ce qu'il te faut : à racheter, promos, besoins."),
+      h("li", {}, "Ouvre ta sélection en bas de l'écran, vérifie-la, puis envoie-la."),
+      h("li", {}, "Tout arrive dans le panier du Drive. Il te reste à choisir le créneau et à payer sur le Drive.")),
+    h("div", { class: "actions" }, h("button", { type: "button", onclick: () => { try { localStorage.setItem("caddie-debut", "vu"); } catch {} afficher(); } }, "Compris")));
+}
+
+function vueProduits(onglet) {
+  const c = carnet.courses;
+  const resultats = h("div", {});
+  const contenu = () => {
+    if (onglet === "racheter") {
+      return c.aRacheter.length
+        ? parRayon(c.aRacheter)
+        : h("p", { class: "aide" }, "Rien à racheter pour l'instant. Cette liste se remplit avec tes produits réguliers, quand leur moment revient.");
+    }
+    if (onglet === "promos") {
+      return c.promos.length
+        ? h("div", { class: "grille" }, c.promos.map((p) => tuile(p, { offre: true })))
+        : h("p", { class: "aide" }, "Aucun de tes produits habituels n'est en promotion en ce moment.");
+    }
+    return [
+      c.besoins.length
+        ? h("div", { class: "grille" }, c.besoins.filter((b) => b.produit).map((b) => tuile(b.produit, { legende: `${b.nom} : tous les ~${Math.round(b.intervalle)} j · il y a ${b.depuis} j` })))
+        : h("p", { class: "aide" }, "Aucun besoin n'est à échéance : eau, coton, papier toilette… reviennent ici quand il est temps d'en reprendre."),
+      c.besoins.filter((b) => !b.produit).map((b) =>
+        h("div", { class: "carte" }, h("div", { class: "titre" }, b.nom), h("div", { class: "sous" }, "Plus aucun produit de ce besoin n'est en rayon : cherche-le ci-dessus, par exemple « " + b.nom.toLowerCase() + " »."))),
+      h("p", {}, h("a", { href: "#familles" }, "Gérer mes besoins")),
+    ];
+  };
+  function rafraichir() {
+    const q = chercher.q.trim();
+    tuiles.clear();
+    if (q.length < 2) return resultats.replaceChildren(h("div", {}, contenu()));
+    resultats.replaceChildren(h("div", {},
+      h("h2", { class: "rayon" }, chercher.achats.length ? "Dans mes achats" : "Rien dans mes achats pour « " + q + " »"),
+      h("div", { class: "grille" }, chercher.achats.map((p) => tuile(p))),
+      h("div", { class: "actions" }, h("button", { type: "button", class: "haut", onclick: auDrive, disabled: chercher.enCours }, chercher.enCours ? "Recherche sur le Drive…" : `Chercher « ${q} » sur le Drive`)),
+      chercher.erreur && h("p", { class: "alerte" }, "Recherche impossible : " + chercher.erreur),
+      chercher.catalogue && h("h2", { class: "rayon" }, chercher.catalogue.length ? "Sur le Drive" : "Rien sur le Drive pour « " + q + " »"),
+      chercher.catalogue && h("div", { class: "grille" }, chercher.catalogue.map((p) => tuile(p)))));
+  }
+  const lancer = async (q) => {
+    chercher.q = q;
+    chercher.catalogue = null;
+    chercher.erreur = "";
+    chercher.cherche = q;
+    const jeton = (lancer.jeton = (lancer.jeton ?? 0) + 1);
+    chercher.achats = q.trim().length >= 2 ? await api("api/produits?q=" + encodeURIComponent(q)).catch(() => []) : [];
+    if (jeton === lancer.jeton) rafraichir();
+  };
+  const auDrive = async () => {
+    chercher.enCours = true;
+    chercher.erreur = "";
+    rafraichir();
+    try {
+      chercher.catalogue = await api("api/catalogue?q=" + encodeURIComponent(chercher.q.trim()));
+    } catch (e) {
+      chercher.erreur = e.message;
+    }
+    chercher.enCours = false;
+    rafraichir();
+  };
+  let minuterie;
+  const champ = h("input", {
+    type: "search", id: "chercher-produit", value: chercher.q, placeholder: "Chercher un produit", autocomplete: "off",
+    oninput: (e) => { clearTimeout(minuterie); const q = e.target.value; minuterie = setTimeout(() => lancer(q), 250); },
+  });
+  rafraichir();
+  // Recherche posée d'avance (bouton « Chercher » d'un produit indisponible) : on la lance.
+  if (chercher.q.trim().length >= 2 && chercher.cherche !== chercher.q) lancer(chercher.q);
+  return [
+    carteEtat(),
+    carteDebut(),
+    h("label", { class: "cache", for: "chercher-produit" }, "Chercher un produit dans mes achats ou sur le Drive"),
+    h("div", { style: "margin-bottom: 12px; display: flex; gap: 8px" },
+      h("div", { class: "large" }, champ),
+      h("a", { class: "bouton haut", href: "#magasin", style: "padding: 0 12px", title: "Parcourir tous les rayons du magasin" }, icone("rayons", 18), "Rayons")),
+    h("div", { class: "listes", role: "navigation", "aria-label": "Listes de produits" }, PRODUITS.map(([liste, nom]) => {
+      const n = { racheter: c.aRacheter.length, promos: c.promos.length, besoins: c.besoins.length }[liste];
+      return h("a", { href: "#" + liste, class: liste === onglet ? "actif" : "", "aria-current": liste === onglet ? "page" : null }, nom, n > 0 && h("small", {}, n));
+    })),
+    resultats,
+  ];
+}
+
+// ------------------------------------------------------------ tout le magasin
+
+/** Lit les rayons (sans identifiant), ou le contenu d'un rayon ou d'une famille : une page du Drive, gardée la journée par le service. */
+async function chargerMagasin(id) {
+  const quoi = id ?? "rayons";
+  if (magasin.enCours === quoi) return;
+  magasin.enCours = quoi;
+  magasin.erreur = "";
+  try {
+    const r = await api("api/magasin" + (id ? "?id=" + encodeURIComponent(id) : ""));
+    if (id) magasin.noeuds[id] = r;
+    else magasin.rayons = r;
+  } catch (e) {
+    magasin.erreur = e.message;
+  }
+  magasin.enCours = null;
+  const [vue, n] = route();
+  if (vue === "magasin" && (n ?? "rayons") === quoi) afficher();
+}
+
+function vueMagasin(id) {
+  const retour = (vers, texte) => h("p", { style: "margin-top: 0" }, h("a", { href: vers }, "‹ " + texte));
+  const attente = (texte) => [carteEtat(), retour(id ? "#magasin" : "#racheter", id ? "Tous les rayons" : "Retour aux courses"), h("p", { class: "aide" }, texte)];
+  const souci = () => [carteEtat(), retour(id ? "#magasin" : "#racheter", id ? "Tous les rayons" : "Retour aux courses"),
+    h("p", { class: "alerte" }, "Lecture impossible : " + magasin.erreur),
+    h("div", { class: "actions" }, h("button", { type: "button", class: "haut", onclick: () => { magasin.erreur = ""; afficher(); } }, "Réessayer"))];
+  const date = (x) => x.ancien && h("p", { class: "aide" }, `Le Drive ne répond pas : voici le relevé ${quand(x.lu) ?? "précédent"}.`);
+
+  if (!id) {
+    if (!magasin.rayons) {
+      if (magasin.erreur) return souci();
+      chargerMagasin();
+      return attente("Lecture des rayons sur le Drive…");
+    }
+    return [
+      carteEtat(),
+      retour("#racheter", "Retour aux courses"),
+      h("p", { class: "aide" }, "Tous les produits du magasin, rayon par rayon. Un rayon est lu sur le Drive quand tu l'ouvres (quelques secondes), puis gardé pour la journée."),
+      date(magasin.rayons),
+      h("div", { class: "rayons" }, magasin.rayons.rayons.map((r) =>
+        h("a", { class: "carte rayon-carte", href: "#magasin/" + r.id },
+          h("div", { class: "photo" + (r.image ? "" : " vide") }, photo(r)),
+          h("div", { class: "titre" }, r.nom),
+          r.nb != null && h("div", { class: "sous", style: "margin: 0" }, `environ ${r.nb} produits`)))),
+    ];
+  }
+
+  const n = magasin.noeuds[id];
+  if (!n) {
+    if (magasin.erreur) return souci();
+    chargerMagasin(id);
+    return attente("Lecture du rayon sur le Drive, quelques secondes…");
+  }
+  // Les sous-familles dans l'ordre où le rayon les présente.
+  const sousFamilles = [...new Set(n.produits.map((p) => p.rayon || "Autres"))];
+  const filtre = sousFamilles.includes(magasin.filtre[id]) ? magasin.filtre[id] : null;
+  const choisir = (nom) => { magasin.filtre[id] = nom; afficher(); };
+  return [
+    carteEtat(),
+    retour(n.parent ? "#magasin/" + n.parent.id : "#magasin", n.parent ? n.parent.nom : "Tous les rayons"),
+    h("h2", { style: "margin: 0 0 8px; font-size: 1.15rem; color: var(--texte)" }, n.nom),
+    date(n),
+    n.familles.length > 0 && h("div", { class: "rayons" }, n.familles.map((f) =>
+      h("a", { class: "carte rayon-carte", href: "#magasin/" + f.id },
+        h("div", { class: "photo" + (f.image ? "" : " vide") }, photo(f)),
+        h("div", { class: "titre" }, f.nom)))),
+    n.produits.length > 0 && [
+      sousFamilles.length > 1 && h("div", { class: "filtres" },
+        h("button", { type: "button", class: filtre ? "" : "actif", onclick: () => choisir(null) }, `Tout (${n.produits.length})`),
+        sousFamilles.map((s) => h("button", { type: "button", class: filtre === s ? "actif" : "", onclick: () => choisir(s) }, s))),
+      (filtre ? [filtre] : sousFamilles).flatMap((s) => [
+        h("h2", { class: "rayon" }, s),
+        h("div", { class: "grille" }, n.produits.filter((p) => (p.rayon || "Autres") === s).map((p) => tuile(p))),
+      ]),
+    ],
+    !n.familles.length && !n.produits.length && h("p", { class: "aide" }, "Ce rayon est vide en ce moment."),
+  ];
+}
+
+// ------------------------------------------------------------ zoom sur une photo
+
+/** Grande photo flottante à côté de la vignette survolée (souris seulement). */
+function montrerLoupe(c) {
+  const loupe = $("loupe");
+  const r = c.getBoundingClientRect();
+  const taille = Math.min(360, innerHeight - 16);
+  loupe.style.width = loupe.style.height = taille + "px";
+  const droite = r.right + 12 + taille <= innerWidth;
+  const gauche = r.left - 12 - taille >= 0;
+  loupe.style.left = (droite ? r.right + 12 : gauche ? r.left - 12 - taille : Math.max(8, innerWidth - taille - 8)) + "px";
+  loupe.style.top = Math.min(Math.max(8, r.top + r.height / 2 - taille / 2), innerHeight - taille - 8) + "px";
+  loupe.replaceChildren(imageGrande(c.dataset.image));
+  loupe.classList.add("visible");
+}
+function cacherLoupe() {
+  $("loupe").classList.remove("visible");
+}
+/** Fenêtre de zoom : la grande photo, le nom, le prix, et le lien vers la fiche du Drive. */
+function ouvrirZoom(c) {
+  cacherLoupe();
+  const fermer = h("button", { type: "button", class: "haut", onclick: fermerZoom }, "Fermer");
+  $("zoom").replaceChildren(h("div", { class: "fenetre" },
+    h("div", { class: "grande" }, imageGrande(c.dataset.image)),
+    c.dataset.nom && h("div", { class: "nom" }, c.dataset.nom),
+    c.dataset.prix && h("div", { class: "sous", style: "margin: 0" }, c.dataset.prix),
+    c.dataset.achat && h("div", { class: "sous", style: "margin: 0" }, c.dataset.achat),
+    evolution(c.produit),
+    h("div", { class: "actions" }, fermer,
+      c.dataset.fiche && h("a", { class: "bouton haut", href: c.dataset.fiche, target: "_blank", rel: "noopener noreferrer", style: "padding: 0 12px" }, icone("lien", 18), "Voir sur le Drive"))));
+  $("zoom").classList.add("visible");
+  fermer.focus();
+}
+function fermerZoom() {
+  $("zoom").classList.remove("visible");
+  $("zoom").replaceChildren();
+}
+
+// ------------------------------------------------------------ plats
+
+/** « 4 articles · 3 déjà en réserve · environ 14,62 € · pour 4 » : ce qu'un plat ajoute à la sélection. */
+function resumePlat(r, bref) {
+  const l = lignesPlat(r);
+  const total = l.envoyer.reduce((s, x) => s + (prixDe(x) ?? 0) * x.qte, 0);
+  const sansPrix = l.envoyer.filter((x) => prixDe(x) == null).length;
+  return [
+    l.envoyer.length || !bref ? pluriel(l.envoyer.length, "article") : "rien à acheter",
+    l.reserve.length && !bref ? `${l.reserve.length} déjà en réserve` : null,
+    total ? "environ " + euros(total) + (sansPrix && !bref ? ` hors ${sansPrix} sans prix` : "") : null,
+    r.personnes && !bref ? `pour ${r.personnes}` : null,
+  ].filter(Boolean).join(" · ");
+}
+/** Les photos des ingrédients d'un plat (six au plus), celles qui manquent en rayon estompées. */
+function vignettesPlat(r) {
+  const l = lignesPlat(r);
+  const montrees = l.envoyer.concat(l.indispo).slice(0, 6);
+  const reste = l.envoyer.length + l.indispo.length - montrees.length;
+  return montrees.length > 0 && h("div", { class: "vignettes" },
+    montrees.map((x) => cadre(x, x.dispo === false ? "absent" : "")),
+    reste > 0 && h("span", { class: "reste" }, "+" + reste));
+}
+
+/** Les ingrédients d'une recette qui n'ont pas encore de produit et qu'il faut acheter : à prendre soi-même sur le Drive. */
+const sansProduit = (r) => r.ingredients.filter((i) => i.texte != null && !i.placard);
+
+/** En tête des recettes : combien d'ingrédients attendent un produit, et le bouton pour les régler d'un coup. */
+function carteACompleter() {
+  const n = carnet.recettes.reduce((s, r) => s + sansProduit(r).length, 0);
+  if (!n) return null;
+  const m = carnet.recettes.filter((r) => sansProduit(r).length).length;
+  return h("div", { class: "carte plat a-completer" },
+    h("div", { class: "large", style: "cursor: default" },
+      h("div", { class: "titre" }, `${pluriel(n, "ingrédient")} sans produit`),
+      h("div", { class: "sous" }, `Dans ${pluriel(m, "recette")} : aujourd'hui, c'est à toi de les ajouter sur le Drive.`)),
+    h("a", { class: "bouton haut", href: "#completer" }, "Compléter"));
+}
+
+/** Demande au service, pour chaque pense-bête à acheter, les produits déjà achetés qui portent son nom. */
+async function chargerPropositions() {
+  if (completer.enCours) return;
+  completer.enCours = true;
+  try {
+    for (const x of await api("api/a-completer")) {
+      const r = carnet.recettes.find((y) => cleNom(y.nom) === cleNom(x.recette));
+      const ing = r?.ingredients.find((i) => i.texte === x.texte && !i.placard && !i.propositions);
+      if (ing) Object.assign(ing, { propositions: x.propositions, cherche: x.cherche });
+    }
+  } catch (e) {
+    dire("Propositions non lues : " + e.message);
+  }
+  completer = { charge: true, enCours: false };
+  if (route()[0] === "completer") afficher();
+}
+
+/**
+ * « À compléter » : tous les ingrédients sans produit, recette par recette, à régler d'un coup. Pour chacun : toucher
+ * un produit déjà acheté, en chercher un autre (dans la recette, qui a la recherche), ou le ranger dans la réserve.
+ */
+function vueCompleter() {
+  const recettes = carnet.recettes.map((r, i) => [r, i, sansProduit(r)]).filter(([, , lignes]) => lignes.length).sort(([a], [b]) => parNom(a, b));
+  const n = recettes.reduce((s, [, , lignes]) => s + lignes.length, 0);
+  if (n && !completer.charge && !completer.enCours) chargerPropositions();
+  return [
+    h("p", { style: "margin-top: 0" }, h("a", { href: "#recettes" }, "‹ Toutes les recettes")),
+    n === 0
+      ? h("p", { class: "aide" }, "Toutes tes recettes ont leurs produits : il n'y a plus rien à compléter.")
+      : [
+          h("p", { class: "aide" }, `${pluriel(n, "ingrédient")} ${n > 1 ? "n'ont" : "n'a"} pas encore de produit : aujourd'hui, c'est à toi de ${n > 1 ? "les " : "l'"}ajouter sur le Drive à chaque fois. Touche le produit qui convient, ou range dans la réserve ce que tu as toujours à la maison.`),
+          completer.enCours && h("p", { class: "aide" }, "Je regarde dans tes achats…"),
+          recettes.map(([r, i, lignes]) => [
+            h("h2", { class: "rayon" }, r.nom || "(sans nom)"),
+            lignes.map((ing) => ligneIngredient(r, ing, () => { suite = ing; location.hash = `recette/${i}`; })),
+          ]),
+        ],
+  ];
+}
+
+function vuePlats() {
+  const auj = carnet.menus.aujourdhui;
+  return [
+    carteEtat(),
+    // Créer une recette se fait d'ici, avant la liste : avec quelques plats et leurs vignettes, le bas de l'écran est loin.
+    h("div", { class: "actions creer" },
+      h("button", { type: "button", class: "haut", onclick: nouvelleRecette }, "+ Nouvelle recette"),
+      h("button", { type: "button", class: "haut", onclick: () => ouvrirFeuille({ type: "lien" }) }, icone("lien", 18, 2.2), "Recette depuis un lien")),
+    carteACompleter(),
+    carnet.recettes.length > 0 && h("p", { class: "aide" }, "Ajoute un plat à ta sélection, ou note-le à un jour précis dans ", h("a", { href: "#menus" }, "Menus"), "."),
+    ...carnet.recettes.map((r, i) => [r, i]).sort(([a], [b]) => parNom(a, b)).map(([r, i]) => {
+      const l = lignesPlat(r);
+      const choisi = sel.plats.includes(r.nom);
+      const resume = resumePlat(r);
+      // Les repas à venir où ce plat est noté : « Au menu : lun. 23 midi, jeu. 26 soir ».
+      const prevus = carnet.menus.repas
+        .filter((x) => x.plat && cleNom(x.plat) === cleNom(r.nom) && x.jour >= auj && !x.attente)
+        .sort((a, b) => (a.jour + a.moment < b.jour + b.moment ? -1 : 1))
+        .map((x) => `${jourEnMots(x.jour, { weekday: "short", day: "numeric" })} (${nomMoment(x.moment).toLowerCase()})`);
+      return h("article", { class: "carte mets" },
+        h("div", {},
+          h("h3", {}, r.nom || "(sans nom)"),
+          r.brouillon && h("span", { class: "puce reserve" }, "brouillon"),
+          r.proposer === false && h("span", { class: "puce" }, "pas proposé aux dîners"), " ", " ",
+          l.indispo.length > 0 && h("span", { class: "puce alerte" }, `${l.indispo.length} indisponible${l.indispo.length > 1 ? "s" : ""}`), " ",
+          l.aChoisir.length > 0 && h("span", { class: "puce" }, `${l.aChoisir.length} à choisir`)),
+        h("div", { class: "sous", style: "margin: 0" }, resume),
+        prevus.length > 0 && h("div", { class: "sous", style: "margin: 0" }, h("a", { href: "#menus" }, "Au menu"), " : " + prevus.join(", ")),
+        vignettesPlat(r),
+        l.aChoisir.length > 0 && h("div", { class: "sous", style: "margin: 0" }, "À prendre toi-même sur le Drive : " + l.aChoisir.map((x) => x.texte).join(", ") + "."),
+        h("div", { class: "ligne" },
+          choisi
+            ? [h("div", { class: "choisi" }, icone("coche", 18, 2.6), "Dans ma sélection"), h("button", { type: "button", class: "haut", onclick: () => basculerPlat(r) }, "Retirer")]
+            : [h("button", { type: "button", class: "principal haut large", disabled: sale || l.envoyer.length === 0, onclick: () => basculerPlat(r) },
+                l.envoyer.length === 0 ? "Rien à ajouter" : l.envoyer.length > 1 ? `Ajouter les ${l.envoyer.length} articles` : "Ajouter l'article"),
+              h("a", { class: "bouton haut", href: `#recette/${i}` }, "Modifier")]));
+    }),
+    carnet.recettes.length === 0 && h("p", { class: "aide" }, "Pas encore de recette. Un lien suffit (application Moulinex, Marmiton…) : Caddie lit son nom et ses ingrédients, il te reste à choisir tes produits."),
+  ];
+}
+
+// ------------------------------------------------------------ menus de la semaine
+
+/** Clé d'un nom de plat : sans accents, sans ponctuation, en minuscules (la même que celle du service). */
+/** L'ordre des recettes : alphabétique, « é » avec « e » (le même que celui du service). */
+const parNom = (a, b) => a.nom.localeCompare(b.nom, "fr", { sensitivity: "base", numeric: true });
+const cleNom = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// Les jours sont des textes « AAAA-MM-JJ », calculés à midi en temps universel : aucun décalage d'heure ne les déplace.
+const dateDe = (jour) => new Date(jour + "T12:00:00Z");
+const decaler = (jour, n) => new Date(dateDe(jour).getTime() + n * 86_400_000).toISOString().slice(0, 10);
+const lundiDe = (jour) => decaler(jour, -((dateDe(jour).getUTCDay() + 6) % 7));
+const jourEnMots = (jour, options) => dateDe(jour).toLocaleDateString("fr-FR", { timeZone: "UTC", ...options });
+const majuscule = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+/** Les repas d'une journée et les étiquettes d'un plat, dans l'ordre du tableau : [clé, nom, nom court]. */
+const MOMENTS = [["matin", "Petit-déjeuner", "Petit-déj."], ["midi", "Déjeuner"], ["soir", "Dîner"]];
+const TYPES = [["principal", "Principal"], ["garniture", "Garniture"], ["autre", "Autre"]];
+const nomMoment = (m) => MOMENTS.find((x) => x[0] === m)?.[1] ?? m;
+const etiquette = (type) => h("span", { class: "type " + type }, TYPES.find((x) => x[0] === type)?.[1] ?? "Autre");
+const repasEnMots = (x) => `${jourEnMots(x.jour, { weekday: "long", day: "numeric", month: "long" })}, ${nomMoment(x.moment).toLowerCase()}`;
+/** L'étiquette donnée la dernière fois à un plat de ce nom (« salade verte » → garniture), ou rien. */
+function typeHabituel(nom) {
+  const k = cleNom(nom);
+  return carnet.menus.repas.filter((x) => cleNom(x.nom) === k).sort((a, b) => (a.jour < b.jour ? 1 : -1))[0]?.type ?? null;
+}
+
+/** Où en sont les courses d'un plat noté : [classe, pictogramme, texte]. */
+function suiviRepas(x) {
+  if (x.courses === "selection") {
+    return ["dans", "panier", x.partage ? "Dans ta sélection, une seule fois pour tous les repas où il est noté" : x.articles ? `${pluriel(x.articles, "article")} dans ta sélection` : "Dans ta sélection, rien à acheter"];
+  }
+  if (x.courses === "envoye") return ["parti", "coche", "Envoyé au Drive" + (x.envoyeLe ? " le " + jourEnMots(x.envoyeLe, { day: "numeric", month: "numeric" }) : "")];
+  return ["", null, x.plat ? "Pas dans tes courses" : "Pas de recette à ce nom : rien n'est ajouté à tes courses"];
+}
+
+/** Envoie une demande sur les menus au service, qui rend le carnet à jour (menus et sélection). */
+async function demanderMenus(corps, bilan) {
+  if (menusEnCours) return;
+  menusEnCours = true;
+  try {
+    if (sale) await sauverCarnet();
+    if (sale) throw new Error("tes dernières modifications ne sont pas encore enregistrées");
+    await selectionAJour();
+    const avant = new Set(carnet.menus.repas.map((x) => x.id));
+    const articles = () => sel.produits.reduce((n, x) => n + x.qte, 0);
+    const avantArticles = articles();
+    recevoir(await api("api/menus", json("POST", corps)));
+    fermerFeuille();
+    afficher();
+    const nouveau = carnet.menus.repas.find((x) => !avant.has(x.id));
+    const texte = bilan?.(nouveau, articles() - avantArticles);
+    if (texte) dire(texte);
+  } catch (e) {
+    dire("Menu non modifié : " + e.message);
+  }
+  menusEnCours = false;
+}
+
+/** « avecReserves » (depuis « Que cuisiner ? ») : seul ce que les réserves n'ont pas rejoint la sélection. */
+function noterPlat(jour, moment, nom, type, avecReserves) {
+  const dejaNote = carnet.menus.idees.some((n) => cleNom(n) === cleNom(nom));
+  return demanderMenus({ op: "ajouter", jour, moment, nom, type, ...(avecReserves ? { reserves: true } : {}) }, (x, ajoutes) =>
+    !x ? null
+      : x.pris?.length && ajoutes > 0 ? `${x.nom} noté : ${pluriel(ajoutes, "article")} manquant${ajoutes > 1 ? "s" : ""} dans ta sélection, le reste vient de tes réserves.`
+      : x.pris?.length ? `${x.nom} noté : rien à acheter, tu comptes sur tes réserves.`
+      : ajoutes > 0 ? `${x.nom} : ${pluriel(ajoutes, "article")} ajouté${ajoutes > 1 ? "s" : ""} à ta sélection.`
+      : x.courses === "selection" ? `${x.nom} est déjà dans ta sélection : ses ingrédients n'y sont comptés qu'une fois.`
+      : x.plat || dejaNote || x.type === "autre" ? `Noté : ${x.nom}.`
+      : `Noté : ${x.nom}. Touche le plat pour indiquer ses ingrédients.`);
+}
+
+/** Ouvre la recette d'un plat du menu, en la créant à son nom si le carnet ne l'a pas. On revient aux menus ensuite. */
+function ecrireRecette(nom) {
+  let i = carnet.recettes.findIndex((r) => cleNom(r.nom) === cleNom(nom));
+  if (i < 0) {
+    carnet.recettes.push({ nom, personnes: 4, brouillon: false, lien: "", source: "", ingredients: [], lignes: [] });
+    i = carnet.recettes.length - 1;
+    salir();
+  }
+  const retour = location.hash;
+  fermerFeuille();
+  location.hash = `recette/${i}`;
+  retourMenus = retour;
+}
+
+function ouvrirFeuille(f) {
+  feuille = f;
+  afficherFeuille();
+}
+function fermerFeuille() {
+  feuille = null;
+  $("feuille").classList.remove("visible");
+  $("feuille").replaceChildren();
+}
+function afficherFeuille() {
+  const genres = { ajout: feuilleAjout, lien: feuilleLien, plat: feuillePlat, noter: feuilleNoter, reserve: feuilleReserve, "reserve-ajout": feuilleReserveAjout, ranger: feuilleRanger };
+  const contenu = feuille && (genres[feuille.type] ?? feuillePlat)(feuille);
+  if (!contenu) return fermerFeuille();
+  // Une fenêtre redessinée (quantité, date ou lieu changé) reste où on l'avait fait défiler.
+  const haut = $("feuille").firstElementChild?.scrollTop ?? 0;
+  $("feuille").replaceChildren(h("div", { class: "fenetre" }, contenu));
+  $("feuille").classList.add("visible");
+  $("feuille").firstElementChild.scrollTop = haut;
+  if (feuille.type === "reserve-ajout" && feuille.viser) { feuille.viser = false; $("quoi-reserve")?.focus(); }
+  // Au clavier, on écrit tout de suite ; au doigt, on laisse d'abord voir la liste des plats.
+  if (feuille.type === "ajout" && survol.matches) $("quel-plat")?.focus();
+  if (feuille.type === "lien" && !lecture) $("quel-lien")?.focus();
+}
+const enteteFeuille = (titre, sous) =>
+  h("div", { class: "entete-feuille" },
+    h("div", { class: "large" }, h("div", { class: "titre" }, titre), sous && h("div", { class: "sous" }, sous)),
+    h("button", { type: "button", class: "croix", onclick: fermerFeuille, "aria-label": "Fermer" }, icone("croix", 20, 2.2)));
+
+/** Choisir le plat d'un repas : son étiquette, puis une recette du carnet, un plat déjà noté, ou un nom qu'on écrit. */
+function feuilleAjout(f) {
+  const recettes = carnet.recettes.filter((r) => r.nom.trim());
+  const connus = [...recettes.map((r) => r.nom), ...carnet.menus.idees];
+  // Tant qu'on n'a pas touché aux étiquettes, un plat déjà noté reprend la sienne (« salade verte » reste une garniture).
+  const typeDe = (nom) => f.etiquette ?? typeHabituel(nom) ?? "principal";
+  const noter = (nom) => noterPlat(f.jour, f.moment, nom, typeDe(nom));
+  const liste = h("div", {});
+  const ligne = (titre, sous, nom) =>
+    h("button", { type: "button", class: "resultat", onclick: () => noter(nom) },
+      h("div", { class: "titre" }, titre, typeDe(nom) !== (f.etiquette ?? "principal") && [" ", etiquette(typeDe(nom))]), sous && h("div", { class: "sous" }, sous));
+  const champ = h("input", {
+    type: "text", id: "quel-plat", placeholder: "Quel plat ? Couscous, gratin, restes…", autocomplete: "off", maxLength: 80, enterKeyHint: "done",
+    oninput: () => montrer(),
+    onkeydown: (e) => { if (e.key === "Enter" && champ.value.trim()) noter(connus.find((n) => cleNom(n) === cleNom(champ.value)) ?? champ.value.trim()); },
+  });
+  const types = h("div", { class: "types", role: "group", "aria-label": "Étiquette du plat" });
+  function montrer() {
+    types.replaceChildren(...TYPES.map(([type, nom]) =>
+      h("button", { type: "button", class: type + ((f.etiquette ?? "principal") === type ? " actif" : ""), "aria-pressed": String((f.etiquette ?? "principal") === type), onclick: () => { f.etiquette = type; montrer(); } }, nom)));
+    const q = champ.value.trim();
+    const tapes = cleNom(q).split(" ").filter(Boolean);
+    const garde = (nom) => tapes.every((m) => cleNom(nom).includes(m));
+    const plats = recettes.filter((r) => garde(r.nom));
+    const idees = carnet.menus.idees.filter(garde);
+    const nouveau = tapes.length > 0 && !connus.some((n) => cleNom(n) === cleNom(q));
+    liste.replaceChildren(h("div", {},
+      plats.length > 0 && h("h2", { class: "rayon" }, "Mes recettes"),
+      plats.map((r) => ligne(r.nom, r.ingredients.length ? resumePlat(r, true) : "recette sans ingrédients pour l'instant", r.nom)),
+      idees.length > 0 && h("h2", { class: "rayon" }, "Déjà notés, sans recette"),
+      idees.map((n) => ligne(n, null, n)),
+      nouveau && h("h2", { class: "rayon" }, "Autre plat"),
+      nouveau && ligne(`Noter « ${q} »`, "Tu pourras indiquer ses ingrédients ensuite.", q),
+      !connus.length && !nouveau && h("p", { class: "aide" }, "Écris le nom du plat : il sera noté tel quel, et tu pourras indiquer ses ingrédients ensuite.")));
+  }
+  montrer();
+  return [
+    enteteFeuille(majuscule(jourEnMots(f.jour, { weekday: "long", day: "numeric", month: "long" })), nomMoment(f.moment)),
+    types,
+    h("label", { class: "cache", for: "quel-plat" }, "Nom du plat"),
+    champ,
+    liste,
+  ];
+}
+
+/** Un plat noté : son étiquette, où en sont ses courses, et ce qu'on peut en faire. */
+function feuillePlat(f) {
+  const x = carnet.menus.repas.find((m) => m.id === f.id);
+  if (!x) return null;
+  const i = carnet.recettes.findIndex((r) => cleNom(r.nom) === cleNom(x.nom));
+  const r = x.plat ? carnet.recettes[i] : null;
+  const l = r && lignesPlat(r);
+  const [classe, picto, texte] = suiviRepas(x);
+  const courses = (voulu, bilan) => demanderMenus({ op: "courses", id: x.id, voulu }, bilan);
+  const lundi = x.attente && f.lundi ? f.lundi : lundiDe(x.jour);
+  return [
+    enteteFeuille(x.nom, x.attente ? `Pas encore mangé (prévu ${repasEnMots(x)})` : majuscule(repasEnMots(x))),
+    h("div", { class: "types", role: "group", "aria-label": "Étiquette du plat" }, TYPES.map(([type, nom]) =>
+      h("button", { type: "button", class: type + (x.type === type ? " actif" : ""), "aria-pressed": String(x.type === type),
+        onclick: () => { if (x.type !== type) demanderMenus({ op: "type", id: x.id, type }); } }, nom))),
+    h("div", { class: "suivi " + classe }, picto && icone(picto, 16, 2.4), texte + "."),
+    x.pris?.some((p) => p.la) && h("div", { class: "sous", style: "margin: 0" }, "Avec tes réserves, donc pas racheté : " + x.pris.filter((p) => p.la).map((p) => p.nom).join(", ") + "."),
+    x.jour >= carnet.menus.aujourdhui && x.pris?.some((p) => !p.la) && h("div", { class: "mot souci" }, "N'est plus dans tes réserves : " + x.pris.filter((p) => !p.la).map((p) => p.nom).join(", ") + ". Pense à le racheter."),
+    r && [
+      h("div", { class: "sous", style: "margin: 0" }, "La recette : " + resumePlat(r)),
+      vignettesPlat(r),
+      l.indispo.length > 0 && h("div", { class: "sous", style: "margin: 0" }, "Pas en rayon en ce moment : " + l.indispo.map((p) => court(p.libelle)).join(", ") + "."),
+      l.aChoisir.length > 0 && h("div", { class: "sous", style: "margin: 0" }, "À prendre toi-même sur le Drive : " + l.aChoisir.map((p) => p.texte).join(", ") + "."),
+    ],
+    x.courses === "selection" && h("div", { class: "sous", style: "margin: 0" }, "Rien ne part au Drive avant « Envoyer au Drive », dans ta sélection."),
+    r && x.courses === "selection" && h("button", { type: "button", class: "plein", onclick: () => courses(false, (_, ecart) => ecart < 0 ? `${x.nom} : ingrédients retirés de ta sélection.` : `${x.nom} reste dans ta sélection pour un autre repas.`) },
+      "Ne pas compter ce repas dans mes courses"),
+    r && x.courses !== "selection" && h("button", { type: "button", class: "plein principal", onclick: () => courses(true, (_, ecart) => ecart > 0 ? `${x.nom} : ingrédients ajoutés à ta sélection.` : `${x.nom} est déjà dans ta sélection.`) },
+      x.courses === "envoye" ? "Remettre ses ingrédients dans ma sélection" : "Ajouter ses ingrédients à ma sélection"),
+    !r && h("button", { type: "button", class: "plein principal", onclick: () => ecrireRecette(x.nom) }, "Indiquer ses ingrédients"),
+    r && h("button", { type: "button", class: "plein", onclick: () => ecrireRecette(x.nom) }, "Voir la recette"),
+    // Là où l'on voit qu'une proposition tombe mal (un brunch un mardi soir) : on l'écarte des suivantes d'un appui.
+    r && h("button", { type: "button", class: "plein", onclick: () => {
+      r.proposer = r.proposer === false;
+      salir();
+      fermerFeuille();
+      dire(r.proposer ? `${r.nom} sera de nouveau proposé aux dîners.` : `${r.nom} ne sera plus proposé aux dîners.`);
+    } }, r.proposer === false ? "Le proposer de nouveau aux dîners" : "Ne plus le proposer aux dîners"),
+    // On a mangé autre chose : le plat quitte sa case et attend d'être replacé, sans rien changer à ses courses.
+    // Offert sur tous les plats : on peut savoir la veille qu'on ne le cuisinera pas (le bouton, d'abord réservé au
+    // jour même et aux jours passés, était introuvable sur un tableau qui ne compte que des plats à venir).
+    !x.attente && h("button", { type: "button", class: "plein", onclick: () => demanderMenus({ op: "pas-mange", id: x.id }, () => `${x.nom} : gardé parmi les plats à replacer.`) },
+      x.jour <= carnet.menus.aujourdhui ? "On ne l'a pas mangé" : "On ne le mangera pas ce jour-là"),
+    x.attente
+      ? h("div", { class: "sous", style: "margin: 0" }, "Choisis le repas où le remettre :")
+      : h("button", { type: "button", class: "plein", onclick: () => { f.deplacer = !f.deplacer; afficherFeuille(); } }, f.deplacer ? "Ne pas le déplacer" : "Changer de jour"),
+    (f.deplacer || x.attente) && h("div", { class: "creneaux" }, Array.from({ length: 7 }, (_, n) => decaler(lundi, n)).map((j) =>
+      h("div", {},
+        h("span", {}, majuscule(jourEnMots(j, { weekday: "short", day: "numeric" }))),
+        MOMENTS.map(([moment, nom, bref]) => {
+          const ici = !x.attente && j === x.jour && moment === x.moment;
+          return h("button", { type: "button", class: ici ? "actuel" : "", disabled: ici, "aria-label": `${jourEnMots(j, { weekday: "long", day: "numeric" })}, ${nom.toLowerCase()}`,
+            onclick: () => demanderMenus({ op: "deplacer", id: x.id, jour: j, moment }) }, bref ?? nom);
+        })))),
+    h("button", { type: "button", class: "plein danger", onclick: () => demanderMenus({ op: "retirer", id: x.id }, () => `${x.nom} retiré du menu.`) }, "Retirer du menu"),
+  ];
+}
+
+/** Créer une recette à partir du lien de sa page : le service la lit, on arrive dans la recette pour choisir ses produits. */
+function feuilleLien(f) {
+  const champ = h("input", { type: "url", id: "quel-lien", value: f.lien ?? "", placeholder: "https://…", autocomplete: "off", inputMode: "url", enterKeyHint: "go", disabled: lecture,
+    oninput: () => { f.lien = champ.value; }, onkeydown: (e) => { if (e.key === "Enter") lire(); } });
+  async function lire() {
+    const lien = champ.value.trim();
+    if (!lien || lecture) return;
+    Object.assign(f, { lien, erreur: "" });
+    const r = { nom: "", personnes: 4, brouillon: false, lien, source: "", ingredients: [], lignes: [] };
+    lecture = true;
+    afficherFeuille();
+    try {
+      await verserLeLien(r, lien);
+    } catch (e) {
+      f.erreur = e.message;
+    }
+    lecture = false;
+    if (feuille !== f) return;
+    if (f.erreur) return afficherFeuille();
+    const deja = carnet.recettes.findIndex((x) => cleNom(x.nom) === cleNom(r.nom));
+    if (deja >= 0) dire(`« ${carnet.recettes[deja].nom} » est déjà dans tes recettes.`);
+    else { carnet.recettes.push(r); salir(); }
+    fermerFeuille();
+    location.hash = `recette/${deja >= 0 ? deja : carnet.recettes.length - 1}`;
+  }
+  return [
+    enteteFeuille("Recette depuis un lien", "Application Moulinex, Marmiton et la plupart des sites de cuisine"),
+    h("p", { class: "aide", style: "margin: 0" }, "Dans l'application ou sur le site, ouvre la recette, choisis « Partager » puis « Copier le lien », et colle-le ici."),
+    h("label", { class: "cache", for: "quel-lien" }, "Lien de la recette"),
+    champ,
+    f.erreur && h("p", { class: "alerte", style: "margin: 0" }, "Lecture impossible : " + f.erreur + "."),
+    h("button", { type: "button", class: "plein principal", disabled: lecture, onclick: lire }, lecture ? "Lecture de la recette…" : "Lire la recette"),
+  ];
+}
+
+/** Lit la recette d'un lien et la verse dans « r » : nom et personnes s'ils manquent, ingrédients en pense-bêtes à compléter. Rend leur nombre. */
+async function verserLeLien(r, lien) {
+  const lu = await api("api/recette/lire", json("POST", { lien }));
+  if (!r.nom.trim()) r.nom = lu.nom;
+  if (lu.personnes) r.personnes = lu.personnes;
+  if (!r.source) r.source = lu.source;
+  const deja = new Set(r.ingredients.filter((i) => i.texte != null).map((i) => cleNom(i.texte)));
+  const nouveaux = lu.ingredients.filter((i) => !deja.has(cleNom(i.texte)));
+  r.ingredients.push(...nouveaux.map((i) => ({ texte: i.texte, cherche: i.cherche, placard: i.placard, propositions: i.propositions })));
+  return nouveaux.length;
+}
+
+/**
+ * Les plats notés qu'on n'a finalement pas mangés (« On ne l'a pas mangé ») : ils ont quitté leur case et attendent
+ * d'être replacés. Un appui ouvre de quoi les remettre à un repas de la semaine affichée ; « Proposer des dîners »
+ * les replace d'office en premier, leurs ingrédients étant déjà achetés.
+ */
+function blocAttente(lundi) {
+  const attente = carnet.menus.repas.filter((x) => x.attente).sort((a, b) => (a.jour < b.jour ? -1 : 1));
+  if (!attente.length) return null;
+  return h("div", { class: "attente" },
+    h("div", { class: "sous" }, "Pas encore mangés, à replacer :"),
+    h("div", { class: "actions" }, attente.map((x) =>
+      h("button", { type: "button", class: "plat-attente", onclick: () => ouvrirFeuille({ type: "plat", id: x.id, lundi }) },
+        x.nom, x.courses === "envoye" && h("span", { class: "parti", title: "Ingrédients déjà achetés" }, icone("coche", 14, 2.8))))));
+}
+
+/** Au-dessus du tableau (demandé : plus lisible qu'en dessous) : faire remplir par Caddie les dîners encore vides, puis refaire ou annuler sa proposition. */
+function blocProposition(lundi, jours, notes, auj) {
+  const vides = jours.filter((j) => j >= auj && !notes.some((x) => x.jour === j && x.moment === "soir")).length;
+  const faite = proposition?.lundi === lundi ? proposition.ids.filter((id) => notes.some((x) => x.id === id && x.courses !== "envoye")) : [];
+  if (!carnet.recettes.some(nomme) || (!vides && !faite.length)) return null;
+  return h("div", { class: "proposer" },
+    h("div", { class: "actions" },
+      faite.length
+        ? [h("button", { type: "button", class: "haut", disabled: menusEnCours, onclick: () => proposerDiners(lundi, true) }, "Proposer autre chose"),
+           h("button", { type: "button", class: "haut", disabled: menusEnCours, onclick: () => annulerProposition(lundi) }, "Annuler")]
+        : h("button", { type: "button", class: "haut", disabled: menusEnCours, onclick: () => proposerDiners(lundi, false) }, icone("plus", 18, 2.2), vides > 1 ? `Proposer ${vides} dîners` : "Proposer un dîner")),
+    h("p", { class: "aide" }, faite.length
+      ? "Touche un plat pour le changer ou le retirer."
+      : carnet.menus.repas.some((x) => x.attente)
+        ? "Caddie replace d'abord les plats pas encore mangés, puis complète avec tes recettes ; tu changes ensuite ce que tu veux."
+        : carnet.reserves?.articles.length
+          ? "Caddie remplit les dîners vides avec tes recettes, d'abord celles qui utilisent tes réserves ; tu changes ensuite ce que tu veux."
+          : "Caddie remplit les dîners vides avec tes recettes ; tu changes ensuite ce que tu veux."));
+}
+
+/** Demande au service de remplir les dîners vides de la semaine ; « autreChose » refait la proposition précédente. */
+async function proposerDiners(lundi, autreChose) {
+  if (menusEnCours) return;
+  menusEnCours = true;
+  try {
+    if (sale) await sauverCarnet();
+    if (sale) throw new Error("tes dernières modifications ne sont pas encore enregistrées");
+    await selectionAJour();
+    const faite = proposition?.lundi === lundi ? proposition : null;
+    const avant = new Set(carnet.menus.repas.map((x) => x.id));
+    const enAttente = () => carnet.menus.repas.filter((x) => x.attente).length;
+    const attenteAvant = enAttente();
+    recevoir(await api("api/menus", json("POST", { op: "proposer", lundi, remplace: autreChose && faite ? faite.ids : [], sauf: faite ? faite.noms : [] })));
+    const nouveaux = carnet.menus.repas.filter((x) => !avant.has(x.id));
+    proposition = nouveaux.length ? { lundi, ids: nouveaux.map((x) => x.id), noms: [...(faite?.noms ?? []), ...nouveaux.map((x) => x.nom)] } : null;
+    const replaces = attenteAvant - enAttente();
+    const avecReserves = nouveaux.filter((x) => x.pris?.length).length;
+    const accord = (n) => (n > 1 ? "s" : "");
+    dire([
+      replaces > 0 && `${pluriel(replaces, "plat")} pas encore mangé${accord(replaces)} replacé${accord(replaces)}`,
+      nouveaux.length > 0 && `${pluriel(nouveaux.length, "dîner")} proposé${accord(nouveaux.length)}` +
+        (avecReserves ? `, dont ${avecReserves} avec ce que tu as déjà ; ce qui manque est dans ta sélection` : ", ingrédients dans ta sélection"),
+    ].filter(Boolean).join(" ; ") + ".");
+  } catch (e) {
+    dire("Pas de proposition : " + e.message);
+  }
+  menusEnCours = false;
+  afficher();
+}
+
+async function annulerProposition(lundi) {
+  if (menusEnCours || proposition?.lundi !== lundi) return;
+  menusEnCours = true;
+  try {
+    await selectionAJour();
+    recevoir(await api("api/menus", json("POST", { op: "oublier", ids: proposition.ids })));
+    proposition = null;
+    dire("Proposition annulée.");
+  } catch (e) {
+    dire("Proposition non annulée : " + e.message);
+  }
+  menusEnCours = false;
+  afficher();
+}
+
+/** La semaine en tableau, du lundi au dimanche : un jour par ligne, un repas par colonne, autant de plats qu'on veut par case. */
+function vueMenus(n) {
+  const auj = carnet.menus.aujourdhui;
+  const cetteSemaine = lundiDe(auj);
+  const lundi = /^\d{4}-\d{2}-\d{2}$/.test(n ?? "") && !isNaN(dateDe(n)) ? lundiDe(n) : cetteSemaine;
+  const jours = Array.from({ length: 7 }, (_, i) => decaler(lundi, i));
+  const ecart = Math.round((dateDe(lundi) - dateDe(cetteSemaine)) / (7 * 86_400_000));
+  const dateCourte = (j) => jourEnMots(j, { day: "numeric", month: "short" });
+  const vers = (k) => "#menus/" + decaler(lundi, 7 * k);
+  const ordre = (x) => TYPES.findIndex((t) => t[0] === x.type);
+  const notes = carnet.menus.repas.filter((x) => !x.attente && x.jour >= lundi && x.jour <= jours[6]);
+  const plat = (x) =>
+    h("button", { type: "button", class: "au-menu", onclick: () => ouvrirFeuille({ type: "plat", id: x.id }) },
+      etiquette(x.type),
+      h("span", { class: "nom-plat" }, x.nom,
+        x.courses === "selection" && h("span", { class: "dans", title: "Ingrédients dans ta sélection" }, icone("panier", 14, 2.4)),
+        x.courses === "envoye" && h("span", { class: "parti", title: "Ingrédients envoyés au Drive" }, icone("coche", 14, 2.8))));
+  return [
+    carteEtat(),
+    carteDebut(),
+    h("div", { class: "semaine" },
+      h("a", { class: "rond", href: vers(-1), "aria-label": "Semaine précédente" }, icone("retour", 20, 2.4)),
+      h("div", { class: "large" },
+        h("div", { class: "titre" }, `${dateCourte(lundi)} ~ ${dateCourte(jours[6])}`),
+        h("div", { class: "sous" }, { "-1": "La semaine dernière", 0: "Cette semaine", 1: "La semaine prochaine" }[ecart] ?? h("a", { href: "#menus" }, "Revenir à cette semaine"))),
+      h("a", { class: "rond", href: vers(1), "aria-label": "Semaine suivante" }, icone("suite", 20, 2.4))),
+    blocProposition(lundi, jours, notes, auj),
+    blocAttente(lundi),
+    h("div", { class: "tableau" + (notes.some((x) => x.moment === "matin") ? "" : " sans-matin") },
+      h("div", { class: "col coin" }),
+      MOMENTS.map(([, nom, bref]) => h("div", { class: "col" }, bref ? [h("span", { class: "long" }, nom), h("span", { class: "bref" }, bref)] : nom)),
+      jours.map((j, i) => [
+        h("div", { class: "quand" + (i === 5 ? " sam" : i === 6 ? " dim" : "") + (j === auj ? " auj" : "") }, h("b", {}, dateCourte(j)), h("span", {}, jourEnMots(j, { weekday: "short" }))),
+        MOMENTS.map(([moment, nom]) =>
+          h("div", { class: "case" + (j === auj ? " auj" : "") },
+            notes.filter((x) => x.jour === j && x.moment === moment).sort((a, b) => ordre(a) - ordre(b)).map(plat),
+            h("button", { type: "button", class: "ajout", onclick: () => ouvrirFeuille({ type: "ajout", jour: j, moment }),
+              "aria-label": `Ajouter un plat ${jourEnMots(j, { weekday: "long", day: "numeric", month: "long" })}, ${nom.toLowerCase()}` }, icone("plus", 16, 2.2)))),
+      ])),
+    h("div", { class: "legende" },
+      h("span", { class: "dans" }, icone("panier", 14, 2.4), "ingrédients dans ta sélection"),
+      h("span", { class: "parti" }, icone("coche", 14, 2.8), "envoyés au Drive")),
+    h("p", { class: "aide" }, "Touche une case pour noter un plat. S'il a sa recette, ses ingrédients rejoignent ta sélection ; rien ne part au Drive sans toi."),
+  ];
+}
+
+// ------------------------------------------------------------ réserves : frigo, congélateur, placard
+
+/** Les lieux de rangement, dans l'ordre de l'écran : [clé, nom]. */
+const LIEUX = [["frigo", "Frigo"], ["congelateur", "Congélateur"], ["placard", "Placard"]];
+const nomLieu = (lieu) => LIEUX.find((x) => x[0] === lieu)?.[1] ?? lieu;
+const auLieu = (lieu) => ({ frigo: "au frigo", congelateur: "au congélateur", placard: "dans le placard" }[lieu] ?? lieu);
+/** Les articles dont la date approche ou est passée. */
+const aFinirVite = () => (carnet?.reserves?.articles ?? []).filter((a) => a.reste != null && a.reste <= carnet.reserves.bientot);
+/** « à finir demain », « date dépassée depuis 2 jours »… d'après le nombre de jours qui restent avant la date. */
+function presseEnMots(reste) {
+  if (reste < 0) return reste === -1 ? "date dépassée depuis hier" : `date dépassée depuis ${-reste} jours`;
+  return reste === 0 ? "à finir aujourd'hui" : reste === 1 ? "à finir demain" : `à finir dans ${reste} jours`;
+}
+/** Ce qu'on dit de la date d'un article, ou rien s'il n'en a pas. */
+const resteEnMots = (a) =>
+  a.reste == null ? null : a.reste <= carnet.reserves.bientot ? presseEnMots(a.reste) : `jusqu'au ${jourEnMots(a.date, { day: "numeric", month: "short" })} (${a.reste} jours)`;
+const depuisEnMots = (a) => (a.age <= 0 ? "depuis aujourd'hui" : a.age === 1 ? "depuis hier" : `depuis ${a.age} jours`);
+const classeReste = (a) => (a.reste == null || a.reste > carnet.reserves.bientot ? "" : a.reste < 0 ? " passe" : " presse");
+
+/** Envoie une demande sur les réserves au service, qui les rend à jour. Rend vrai si elle est passée. */
+async function demanderReserves(corps, bilan) {
+  let fait = true;
+  try {
+    carnet.reserves = await api("api/reserves", json("POST", corps));
+    cuisine.recettes = null; // ce qu'on a vient de changer : « Que cuisiner ? » sera recalculé
+    if (bilan) dire(bilan);
+  } catch (e) {
+    fait = false;
+    dire("Réserves non modifiées : " + e.message);
+  }
+  afficher();
+  return fait;
+}
+
+/** « Fini » : l'article quitte les réserves ; on le garde un instant de côté pour pouvoir annuler un appui malheureux. */
+/** Ce qu'il faut garder d'un article pour pouvoir le remettre tel quel (« qte » : ce qu'on en retire). */
+const pourRemettre = (a, qte = a.qte) => ({ nom: a.nom, libelle: a.libelle, produit: a.produit, lieu: a.lieu, qte, date: a.date, depuis: a.depuis });
+async function finir(a) {
+  const garde = pourRemettre(a);
+  if (!(await demanderReserves({ op: "retirer", id: a.id }))) return;
+  cuisine.retire = { articles: [garde], texte: `« ${a.nom} » retiré de tes réserves.` };
+  fermerFeuille();
+  afficher();
+}
+
+/** Ce qu'on vient de retirer (un article par « Fini », ou plusieurs après un repas), avec de quoi le remettre. */
+function carteRetire() {
+  const r = cuisine.retire;
+  if (!r) return null;
+  const remettre = () => {
+    cuisine.retire = null;
+    demanderReserves({ op: "ajouter", articles: r.articles }, r.articles.length > 1 ? `${r.articles.length} produits remis dans tes réserves.` : `${r.articles[0].nom} : remis ${auLieu(r.articles[0].lieu)}.`);
+  };
+  return h("div", { class: "carte retire" },
+    h("div", { class: "large" }, r.texte),
+    h("button", { type: "button", class: "haut", onclick: remettre }, "Annuler"));
+}
+
+/**
+ * Les repas des derniers jours dont des ingrédients sont encore notés dans les réserves. C'est ce qui tient les
+ * réserves à jour sans passer chaque ligne en « Fini » : on décoche ce qu'il reste, on retire le reste d'un appui.
+ */
+function cartesManges() {
+  return (carnet.reserves.manges ?? []).map((x) => {
+    const coche = (a) => mangesCoches.get(x.id + "/" + a.id) ?? a.coche;
+    const quand = x.depuis === 1 ? "hier" : x.depuis === 2 ? "avant-hier" : jourEnMots(x.jour, { weekday: "long" });
+    const retirer = async (articles) => {
+      const gardes = articles.map((a) => [carnet.reserves.articles.find((y) => y.id === a.id), a.qte]).filter(([r]) => r).map(([r, qte]) => pourRemettre(r, qte));
+      if (!(await demanderReserves({ op: "manges", repas: x.id, articles: articles.map((a) => ({ id: a.id, qte: a.qte })) }))) return;
+      if (!gardes.length) return;
+      cuisine.retire = { articles: gardes, texte: gardes.length > 1 ? `${gardes.length} produits retirés de tes réserves.` : `« ${gardes[0].nom} » retiré de tes réserves.` };
+      afficher();
+    };
+    const bouton = h("button", { type: "button", class: "principal haut", style: "padding: 0 18px", onclick: () => retirer(x.articles.filter(coche)) }, "Retirer");
+    const compter = () => { bouton.disabled = !x.articles.some(coche); };
+    compter();
+    return h("div", { class: "carte" },
+      h("div", { class: "titre" }, `Mangé ${quand} : ${x.nom}`),
+      h("div", { class: "sous" }, "Encore noté dans tes réserves. Décoche ce qu'il en reste, puis « Retirer »."),
+      h("div", { class: "a-ranger" }, x.articles.map((a) =>
+        h("div", {}, h("label", { class: "coche" },
+          h("input", { type: "checkbox", checked: coche(a), onchange: (e) => { mangesCoches.set(x.id + "/" + a.id, e.target.checked); compter(); } }),
+          h("span", {}, a.nom + (a.sur > a.qte ? ` (${a.qte} sur ${a.sur})` : "") + " · " + nomLieu(a.lieu).toLowerCase()))))),
+      h("div", { class: "actions" }, bouton, h("button", { type: "button", class: "haut", onclick: () => retirer([]) }, "Tout y est encore")));
+  });
+}
+
+/** La dernière commande, tant qu'elle n'est ni rangée ni écartée : un appui ouvre de quoi ranger ses produits d'un coup. */
+function carteCommande() {
+  const c = carnet.reserves.commande;
+  if (!c) return null;
+  return h("div", { class: "carte" },
+    h("div", { class: "titre" }, `Ta commande du ${jourEnMots(c.date, { day: "numeric", month: "long" })}`),
+    h("div", { class: "sous" }, `${pluriel(c.produits, "produit")} à ranger. Caddie propose une place pour chacun, tu vérifies avant de valider.`),
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "principal haut", onclick: () => ouvrirFeuille({ type: "ranger", commande: c }) }, "Ranger dans mes réserves"),
+      h("button", { type: "button", class: "haut", onclick: () => demanderReserves({ op: "ecarter", commande: c.id }) }, "Pas cette fois")));
+}
+
+/** Une ligne des réserves : la photo, le nom (un appui ouvre sa fiche), ce qui presse ou depuis quand il est là, et « Fini ». */
+function rangReserve(a, avecLieu) {
+  // « pour Hamburger » : un repas noté compte sur cet article, il n'est plus proposé pour un autre plat.
+  const detail = [avecLieu && nomLieu(a.lieu), resteEnMots(a) ?? depuisEnMots(a), a.pour?.length > 0 && "pour " + a.pour.join(", ")].filter(Boolean).join(" · ");
+  return h("div", { class: "rang" },
+    h("div", { class: "tete" },
+      cadre({ image: a.image, libelle: a.libelle ?? a.nom }),
+      h("button", { type: "button", class: "large fiche-reserve", onclick: () => ouvrirFeuille({ type: "reserve", id: a.id }), "aria-label": `${a.nom} : date, quantité, place` },
+        h("div", { class: "nom" }, a.qte > 1 ? `${a.nom} × ${a.qte}` : a.nom),
+        h("div", { class: "detail" + classeReste(a) }, detail)),
+      h("button", { type: "button", class: "haut", onclick: () => finir(a), "aria-label": `${a.nom} : fini, le retirer` }, "Fini")));
+}
+
+function vueReserves(n) {
+  if (n === "cuisiner") return vueCuisiner();
+  const r = carnet.reserves;
+  const presses = aFinirVite();
+  const autres = r.articles.filter((a) => !presses.includes(a));
+  return [
+    h("div", { class: "actions creer" },
+      h("button", { type: "button", class: "haut", onclick: () => ouvrirFeuille({ type: "reserve-ajout", q: "", date: "", qte: 1, viser: true }) }, icone("plus", 18, 2.2), "Ajouter"),
+      h("a", { class: "bouton principal haut", href: "#reserves/cuisiner" }, "Que cuisiner ?")),
+    carteCommande(),
+    cartesManges(),
+    carteRetire(),
+    !r.articles.length && h("p", { class: "aide" }, "Note ici ce que tu as au frigo, au congélateur et dans les placards, avec la date à ne pas dépasser si tu veux. « Que cuisiner ? » te dira quelles recettes faire avec, en commençant par ce qui presse."),
+    presses.length > 0 && [
+      h("h2", { class: "rayon" }, `À finir vite (${presses.length})`),
+      h("div", { class: "carte lignes" }, presses.map((a) => rangReserve(a, true)))],
+    LIEUX.map(([lieu, nom]) => {
+      const liste = autres.filter((a) => a.lieu === lieu);
+      return liste.length > 0 && [h("h2", { class: "rayon" }, `${nom} (${liste.length})`), h("div", { class: "carte lignes" }, liste.map((a) => rangReserve(a)))];
+    }),
+    r.articles.length > 0 && h("p", { class: "aide" }, "Touche un produit pour noter sa date, sa quantité ou le changer de place. « Fini » le retire."),
+  ];
+}
+
+/**
+ * Le champ d'une date « à consommer jusqu'au », avec des raccourcis comptés à partir d'aujourd'hui. Il tient ses
+ * raccourcis à jour lui-même : redessiner la fenêtre quand le champ perd la main ferait rater l'appui qui suit.
+ */
+function champDate(id, valeur, choisir) {
+  const auj = carnet.menus.aujourdhui;
+  let date = valeur || "";
+  const raccourcis = h("div", { class: "pastilles" });
+  const champ = h("input", { type: "date", id, value: date, onchange: () => fixer(champ.value) });
+  const dessiner = () => raccourcis.replaceChildren(...[
+    ...[["Demain", 1], ["3 jours", 3], ["1 semaine", 7], ["1 mois", 30]].map(([nom, n]) =>
+      h("button", { type: "button", class: date === decaler(auj, n) ? "actif" : "", onclick: () => fixer(decaler(auj, n)) }, nom)),
+    date && h("button", { type: "button", onclick: () => fixer("") }, "Pas de date"),
+  ].filter(Boolean));
+  function fixer(nouvelle) {
+    date = nouvelle;
+    champ.value = date;
+    dessiner();
+    choisir(date || null);
+  }
+  dessiner();
+  return [champ, raccourcis];
+}
+const boutonsLieux = (actuel, choisir) =>
+  h("div", { class: "lieux", role: "group", "aria-label": "Où le ranger" }, LIEUX.map(([lieu, nom]) =>
+    h("button", { type: "button", class: actuel === lieu ? "actif" : "", "aria-pressed": String(actuel === lieu), onclick: () => choisir(lieu) }, nom)));
+
+/** Ajouter aux réserves : le lieu, puis un produit de ses achats (touché dans la liste) ou un texte tel quel. La fenêtre reste ouverte pour le suivant. */
+function feuilleReserveAjout(f) {
+  const liste = h("div", {});
+  const ajouter = async (article, nom) => {
+    const qte = f.qte ?? 1;
+    if (!(await demanderReserves({ op: "ajouter", articles: [{ ...article, lieu: lieuAjout, qte, date: f.date || null }] }, `${nom}${qte > 1 ? " × " + qte : ""} : ajouté ${auLieu(lieuAjout)}.`))) return;
+    if (feuille !== f) return;
+    Object.assign(f, { q: "", date: "", qte: 1, viser: true });
+    afficherFeuille();
+  };
+  let trouves = []; // les produits de mes achats que la dernière recherche a rendus
+  let jeton = 0;
+  const montrer = async () => {
+    f.q = champ.value;
+    const q = champ.value.trim();
+    const mien = ++jeton;
+    const lus = q.length >= 2 ? await api("api/produits?q=" + encodeURIComponent(q)).catch(() => []) : [];
+    if (mien !== jeton) return;
+    // La recherche du service pardonne beaucoup (un mot sur deux, une faute de frappe) : ici, « mes achats » ne
+    // garde que les produits qui portent tous les mots écrits. Les autres ne sont que des pistes, montrées après.
+    const motsDe = (t) => cleNom(t).split(" ").filter((m) => m.length > 1 && !["de", "du", "des", "la", "le", "les", "au", "aux", "et", "en", "un", "une"].includes(m)).map((m) => m.replace(/[sx]$/, ""));
+    const ecrits = motsDe(q);
+    const porteTout = (p) => ecrits.length > 0 && ecrits.every((m) => motsDe(p.libelle).some((d) => d.startsWith(m)));
+    trouves = lus.filter(porteTout).slice(0, 8);
+    const pistes = trouves.length ? [] : lus.slice(0, 3);
+    const produit = (p) =>
+      h("button", { type: "button", class: "resultat plat", onclick: () => ajouter({ libelle: p.libelle, produit: p.id }, court(p.libelle)) },
+        h("div", { class: "vignettes" }, cadre(p, "fixe")),
+        h("div", { class: "large" }, h("div", { class: "titre" }, p.libelle), p.depuis != null && h("div", { class: "sous" }, `dernier achat il y a ${p.depuis} j`)));
+    const telQuel = q.length >= 2 && h("button", { type: "button", class: "resultat", onclick: () => ajouter({ nom: q }, q) },
+      h("div", { class: "titre" }, `Ajouter « ${q} » tel quel`),
+      h("div", { class: "sous" }, "Viande du boucher, légumes du marché, restes… Tes recettes le retrouveront par son nom."));
+    // Mes achats d'abord : un produit touché ici garde son libellé du Drive, donc ses recettes le reconnaissent et
+    // la sélection sait qu'on l'a déjà. Le texte tel quel vient ensuite ; il passe devant quand aucun achat ne
+    // porte ce nom (ce qu'on a pris ailleurs).
+    liste.replaceChildren(h("div", {}, trouves.length
+      ? [h("h2", { class: "rayon" }, "Dans mes achats"), trouves.map(produit), h("h2", { class: "rayon" }, "Acheté ailleurs, ou fait maison"), telQuel]
+      : [q.length >= 2 && h("h2", { class: "rayon" }, `Rien à ce nom dans mes achats`), telQuel,
+         pistes.length > 0 && h("h2", { class: "rayon" }, "Ou peut-être"), pistes.map(produit)]));
+  };
+  let minuterie;
+  const champ = h("input", {
+    type: "text", id: "quoi-reserve", value: f.q ?? "", placeholder: "Lardons, restes de poulet, courgettes…", autocomplete: "off", maxLength: 80, enterKeyHint: "done",
+    oninput: () => { clearTimeout(minuterie); minuterie = setTimeout(montrer, 250); },
+    // « Entrée » ajoute le texte tel quel seulement si mes achats ne proposent rien ; sinon elle range le clavier,
+    // pour laisser voir la liste et y toucher le produit.
+    onkeydown: (e) => {
+      const q = champ.value.trim();
+      if (e.key !== "Enter" || q.length < 2) return;
+      if (!trouves.length) return void ajouter({ nom: q }, q);
+      champ.blur();
+      dire("Touche le produit dans la liste, ou « tel quel » en dessous.");
+    },
+  });
+  const rafraichir = () => { f.q = champ.value; afficherFeuille(); };
+  // Combien de paquets ou de morceaux on range d'un coup (un quart de cochon : six paquets de côtes).
+  const combien = h("span", {}, f.qte ?? 1);
+  const moins = h("button", { type: "button", disabled: (f.qte ?? 1) <= 1, onclick: () => regler(-1), "aria-label": "Un de moins" }, icone("moins", 20, 2.4));
+  const regler = (d) => {
+    f.qte = Math.min(99, Math.max(1, (f.qte ?? 1) + d));
+    combien.textContent = f.qte;
+    moins.disabled = f.qte <= 1;
+  };
+  montrer();
+  return [
+    enteteFeuille("Ajouter à mes réserves"),
+    boutonsLieux(lieuAjout, (lieu) => { lieuAjout = lieu; rafraichir(); }),
+    h("label", { class: "cache", for: "quoi-reserve" }, "Ce que tu ranges"),
+    champ,
+    h("div", { class: "ligne" },
+      h("span", { class: "large" }, "Quantité"),
+      h("div", { class: "pas neutre", style: "width: 132px" }, moins, combien, h("button", { type: "button", onclick: () => regler(1), "aria-label": "Un de plus" }, icone("plus", 20, 2.4)))),
+    h("label", { for: "date-ajout", style: "margin: 0" }, "À consommer jusqu'au (facultatif)"),
+    champDate("date-ajout", f.date, (v) => { f.date = v ?? ""; }),
+    liste,
+  ];
+}
+
+/** La fiche d'un article : sa place, sa quantité, sa date, son nom. Chaque changement est enregistré aussitôt. */
+function feuilleReserve(f) {
+  const a = carnet.reserves.articles.find((x) => x.id === f.id);
+  if (!a) return null;
+  const changer = async (corps, bilan) => {
+    await demanderReserves({ op: "changer", id: a.id, ...corps }, bilan);
+    if (feuille === f) afficherFeuille();
+  };
+  // Au congélateur, la date de l'emballage ne compte plus : elle est retirée.
+  const deplacer = (lieu) => {
+    if (lieu === a.lieu) return;
+    const sansDate = lieu === "congelateur" && Boolean(a.date);
+    changer({ lieu, ...(sansDate ? { date: null } : {}) }, sansDate ? `${a.nom} : au congélateur, sa date ne compte plus.` : null);
+  };
+  // Le nom s'enregistre quand on quitte le champ, souvent en touchant un autre bouton de la fenêtre : elle n'est
+  // donc pas redessinée (l'appui en cours serait perdu), seul son titre suit.
+  const renommer = async () => {
+    const v = nom.value.trim();
+    if (!v || v === a.nom) return void (nom.value = a.nom);
+    if (!(await demanderReserves({ op: "changer", id: a.id, nom: v }))) return;
+    a.nom = v;
+    if (feuille === f) entete.querySelector(".titre").textContent = v;
+  };
+  const nom = h("input", { type: "text", id: "nom-reserve", value: a.nom, maxLength: 80, enterKeyHint: "done", onchange: renommer, onkeydown: (e) => { if (e.key === "Enter") nom.blur(); } });
+  const entete = enteteFeuille(a.nom, [a.libelle && cleNom(a.libelle) !== cleNom(a.nom) ? a.libelle : null, `${majuscule(auLieu(a.lieu))} ${depuisEnMots(a)}`].filter(Boolean).join(" · "));
+  const chercher = () => {
+    Object.assign(cuisine, { q: a.nom, prepare: true, idees: null, ideesErreur: "" });
+    fermerFeuille();
+    location.hash = "reserves/cuisiner";
+  };
+  return [
+    entete,
+    boutonsLieux(a.lieu, deplacer),
+    h("div", { class: "ligne" },
+      h("span", { class: "large" }, "Quantité"),
+      h("div", { class: "pas neutre", style: "width: 132px" },
+        h("button", { type: "button", disabled: a.qte <= 1, onclick: () => changer({ qte: a.qte - 1 }), "aria-label": "Un de moins" }, icone("moins", 20, 2.4)),
+        h("span", {}, a.qte),
+        h("button", { type: "button", onclick: () => changer({ qte: a.qte + 1 }), "aria-label": "Un de plus" }, icone("plus", 20, 2.4)))),
+    h("label", { for: "date-reserve", style: "margin: 0" }, "À consommer jusqu'au"),
+    champDate("date-reserve", a.date, (v) => changer({ date: v })),
+    a.reste != null && h("div", { class: "sous" + (classeReste(a) === " passe" ? " alerte" : ""), style: "margin: 0" }, majuscule(resteEnMots(a)) + "."),
+    h("label", { for: "nom-reserve", style: "margin: 0" }, "Nom"),
+    nom,
+    h("button", { type: "button", class: "plein", onclick: chercher }, "Chercher une recette avec"),
+    h("button", { type: "button", class: "plein danger", onclick: () => finir(a) }, "Fini, le retirer"),
+  ];
+}
+
+/** Ranger une commande : chaque produit avec la place que Caddie propose d'après son rayon. On décoche, on corrige, on valide. */
+function feuilleRanger(f) {
+  if (!f.lignes && !f.erreur && !f.enCours) {
+    f.enCours = true;
+    api("api/reserves/commande?id=" + encodeURIComponent(f.commande.id))
+      .then((r) => { f.lignes = r.lignes.map((l) => ({ ...l, propose: Boolean(l.lieu), coche: Boolean(l.lieu), lieu: l.lieu ?? "placard" })); })
+      .catch((e) => { f.erreur = e.message; })
+      .finally(() => { f.enCours = false; if (feuille === f) afficherFeuille(); });
+  }
+  const titre = enteteFeuille(`Commande du ${jourEnMots(f.commande.date, { day: "numeric", month: "long" })}`, "Où ranges-tu chaque produit ?");
+  if (f.erreur) return [titre, h("p", { class: "alerte", style: "margin: 0" }, "Lecture impossible : " + f.erreur + ".")];
+  if (!f.lignes) return [titre, h("p", { class: "aide", style: "margin: 0" }, "Lecture de la commande…")];
+  const valider = h("button", { type: "button", class: "plein principal" });
+  const compter = () => {
+    const n = f.lignes.filter((l) => l.coche).length;
+    valider.textContent = f.envoi ? "Rangement…" : n ? `Ranger ${pluriel(n, "produit")}` : "Rien à ranger";
+    valider.disabled = !n || Boolean(f.envoi);
+  };
+  // Une ligne se met à jour seule : la liste est longue, il ne faut pas la faire remonter à chaque coche.
+  const ligne = (l) => {
+    const place = h("select", { "aria-label": `Où ranger ${l.nom}`, hidden: !l.coche, onchange: () => { l.lieu = place.value; } },
+      LIEUX.map(([lieu, nom]) => h("option", { value: lieu, selected: l.lieu === lieu }, nom)));
+    const e = h("div", { class: l.coche ? "" : "non-range" },
+      h("label", { class: "coche" },
+        h("input", { type: "checkbox", checked: l.coche, onchange: (ev) => { l.coche = ev.target.checked; e.className = l.coche ? "" : "non-range"; place.hidden = !l.coche; compter(); } }),
+        h("span", {}, l.qte > 1 ? `${l.nom} × ${l.qte}` : l.nom)),
+      place);
+    return e;
+  };
+  valider.onclick = async () => {
+    const articles = f.lignes.filter((l) => l.coche).map((l) => ({ nom: l.nom, libelle: l.libelle, produit: l.produit, lieu: l.lieu, qte: l.qte }));
+    f.envoi = true;
+    compter();
+    const fait = await demanderReserves({ op: "ajouter", commande: f.commande.id, articles });
+    f.envoi = false;
+    if (feuille !== f) return;
+    if (!fait) return compter();
+    fermerFeuille();
+    dire(`${pluriel(articles.length, "produit")} rangé${articles.length > 1 ? "s" : ""}. Touche un produit pour noter sa date.`);
+  };
+  compter();
+  const proposes = f.lignes.filter((l) => l.propose), reste = f.lignes.filter((l) => !l.propose);
+  return [
+    titre,
+    h("p", { class: "aide", style: "margin: 0" }, "Décoche ce que tu ne veux pas suivre, corrige la place si besoin."),
+    proposes.length > 0 && h("div", { class: "a-ranger" }, proposes.map(ligne)),
+    reste.length > 0 && [
+      h("h2", { class: "rayon" }, proposes.length ? "Le reste de la commande, pas rangé" : "Les produits de la commande"),
+      h("div", { class: "a-ranger" }, reste.map(ligne))],
+    h("div", { class: "pied" }, valider),
+  ];
+}
+
+// ------------------------------------------------------------ réserves : que cuisiner ?
+
+/** Demande au service les recettes du carnet qu'on peut faire avec ce qu'il y a dans les réserves. */
+async function chargerCuisine() {
+  if (cuisine.enCours) return;
+  cuisine.enCours = true;
+  cuisine.erreur = "";
+  try {
+    cuisine.recettes = await api("api/reserves/cuisiner");
+  } catch (e) {
+    cuisine.erreur = e.message;
+  }
+  cuisine.enCours = false;
+  if (route().join("/") === "reserves/cuisiner") afficher();
+}
+
+/** Une recette du carnet qu'on peut faire, en tout ou en partie : ce qu'on a, ce qui manque, et la suite. */
+function carteCuisine(x) {
+  const i = carnet.recettes.findIndex((r) => cleNom(r.nom) === cleNom(x.nom));
+  const presse = (l) => l.reste != null && l.reste <= carnet.reserves.bientot;
+  // Ce qui manque et qu'on peut envoyer au Drive : ni les pense-bêtes, ni ce qui n'est pas en rayon en ce moment.
+  const aPrendre = x.manque.filter((m) => m.produit?.id && m.produit.dispo !== false);
+  const pris = aPrendre.every((m) => entree(m.produit.id));
+  const prendre = () => {
+    for (const m of aPrendre) if (!entree(m.produit.id)) poser(m.produit, m.produit.qte);
+    afficher();
+    dire(`${x.nom} : ${pluriel(aPrendre.length, "produit")} dans ta sélection.`);
+  };
+  return h("article", { class: "carte mets" },
+    h("div", {},
+      h("h3", {}, x.nom),
+      x.manque.length === 0 ? h("span", { class: "puce ok" }, "tu as tout") : h("span", { class: "puce" }, `il manque ${x.manque.length}`), " ",
+      x.urgents > 0 && h("span", { class: "puce reserve" }, "à finir vite")),
+    h("div", { class: "sous", style: "margin: 0" }, "Tu as : " + x.la.map((l) => l.nom + (l.proche ? " ≈" : "") + (presse(l) ? ` (${presseEnMots(l.reste)})` : "")).join(", ") + "."),
+    x.manque.length > 0 && h("div", { class: "sous", style: "margin: 0" }, "Il manque : " + x.manque.map((m) => m.nom).join(", ") + "."),
+    x.reserve > 0 && h("div", { class: "sous", style: "margin: 0" }, `Et ${pluriel(x.reserve, "ingrédient")} que la recette suppose déjà à la maison (sa réserve).`),
+    i >= 0 && h("div", { class: "sous", style: "margin: 0" }, h("a", { href: `#recette/${i}` }, "Voir la recette")),
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "principal haut", onclick: () => ouvrirFeuille({ type: "noter", nom: x.nom }) }, "Noter au menu"),
+      aPrendre.length > 0 && (pris
+        ? h("span", { class: "puce ok" }, aPrendre.length > 1 ? "manquants dans ma sélection" : "manquant dans ma sélection")
+        : h("button", { type: "button", class: "haut", onclick: prendre, title: "Ajouter à ma sélection ce qui manque pour ce plat" }, icone("plus", 18, 2.2), aPrendre.length > 1 ? `les ${aPrendre.length} manquants` : "le manquant"))));
+}
+
+/** Choisir le repas où noter un plat proposé par « Que cuisiner ? » : aujourd'hui et les six jours suivants. */
+function feuilleNoter(f) {
+  const auj = carnet.menus.aujourdhui;
+  return [
+    enteteFeuille(f.nom, "À quel repas ?"),
+    h("div", { class: "creneaux" }, Array.from({ length: 7 }, (_, n) => decaler(auj, n)).map((j, n) =>
+      h("div", {},
+        h("span", {}, n === 0 ? "Aujourd'hui" : n === 1 ? "Demain" : majuscule(jourEnMots(j, { weekday: "short", day: "numeric" }))),
+        MOMENTS.filter(([moment]) => moment !== "matin").map(([moment, nom]) =>
+          h("button", { type: "button", "aria-label": `${jourEnMots(j, { weekday: "long", day: "numeric" })}, ${nom.toLowerCase()}`,
+            onclick: async () => {
+              await noterPlat(j, moment, f.nom, typeHabituel(f.nom) ?? "principal", true);
+              // Ce que ce repas prend aux réserves n'est plus libre pour les autres recettes.
+              cuisine.recettes = null;
+              if (route().join("/") === "reserves/cuisiner") afficher();
+            } }, nom))))),
+    h("p", { class: "aide", style: "margin: 0" }, "Seul ce qui te manque rejoint ta sélection : pour le reste, Caddie compte sur tes réserves."),
+  ];
+}
+
+/** Cherche des idées sur le site de cuisine avec les ingrédients écrits dans le champ. */
+async function chercherIdees() {
+  const q = cuisine.q.trim();
+  if (!q || cuisine.ideesEnCours) return;
+  cuisine.ideesEnCours = true;
+  cuisine.ideesErreur = "";
+  afficher();
+  try {
+    cuisine.idees = { ...(await api("api/reserves/idees?q=" + encodeURIComponent(q))), demande: q };
+  } catch (e) {
+    cuisine.idees = null;
+    cuisine.ideesErreur = e.message;
+  }
+  cuisine.ideesEnCours = false;
+  if (route().join("/") === "reserves/cuisiner") afficher();
+}
+
+/** Une idée trouvée sur le site devient une recette du carnet : Caddie lit sa page, on arrive dans la recette pour choisir ses produits. */
+async function ajouterIdee(x) {
+  if (lecture) return;
+  const ouvrir = (i) => {
+    location.hash = `recette/${i}`;
+    retourMenus = "#reserves/cuisiner";
+  };
+  const deja = carnet.recettes.findIndex((r) => r.lien === x.lien);
+  if (deja >= 0) return ouvrir(deja);
+  const r = { nom: "", personnes: 4, brouillon: false, lien: x.lien, source: "", ingredients: [], lignes: [] };
+  lecture = true;
+  afficher();
+  let erreur = "";
+  try {
+    await verserLeLien(r, x.lien);
+  } catch (e) {
+    erreur = e.message;
+  }
+  lecture = false;
+  if (erreur) {
+    afficher();
+    return dire("Lecture impossible : " + erreur + ".");
+  }
+  const meme = carnet.recettes.findIndex((y) => cleNom(y.nom) === cleNom(r.nom));
+  if (meme >= 0) {
+    dire(`« ${carnet.recettes[meme].nom} » est déjà dans tes recettes.`);
+    return ouvrir(meme);
+  }
+  carnet.recettes.push(r);
+  salir();
+  ouvrir(carnet.recettes.length - 1);
+}
+
+/** Des idées venues d'un site de cuisine : on choisit ce qu'on veut utiliser, le site est interrogé à la demande. */
+function blocIdees() {
+  const articles = carnet.reserves.articles;
+  // Ce qu'on a, sans doublon de nom : ce qui presse d'abord, puis le frigo, le congélateur et le placard.
+  const noms = [];
+  const rangLieu = (a) => (classeReste(a) ? -1 : LIEUX.findIndex((x) => x[0] === a.lieu));
+  for (const a of [...articles].sort((a, b) => rangLieu(a) - rangLieu(b))) if (!noms.some((x) => cleNom(x.nom) === cleNom(a.nom))) noms.push(a);
+  // À la première visite, le champ part avec ce qui est à finir vite.
+  if (!cuisine.prepare) {
+    cuisine.prepare = true;
+    if (!cuisine.q.trim()) cuisine.q = aFinirVite().slice(0, 3).map((a) => a.nom).join(", ");
+  }
+  const morceaux = () => cuisine.q.split(",").map((t) => t.trim()).filter(Boolean);
+  const choisi = (nom) => morceaux().some((t) => cleNom(t) === cleNom(nom));
+  const montres = cuisine.tout ? noms : noms.slice(0, 18);
+  // Les pastilles suivent le champ sans que l'écran soit redessiné : le redessiner quand le champ perd la main
+  // ferait rater l'appui sur « Chercher » qui suit.
+  const pastilles = montres.map((a) => {
+    const b = h("button", { type: "button", onclick: () => basculer(a.nom) }, a.nom);
+    b.nom = a.nom;
+    b.presse = Boolean(classeReste(a));
+    return b;
+  });
+  const marquer = () => {
+    for (const b of pastilles) {
+      b.className = (choisi(b.nom) ? "actif" : "") + (b.presse ? " presse" : "");
+      b.setAttribute("aria-pressed", String(choisi(b.nom)));
+    }
+  };
+  const basculer = (nom) => {
+    const m = morceaux();
+    const i = m.findIndex((t) => cleNom(t) === cleNom(nom));
+    if (i >= 0) m.splice(i, 1);
+    else m.push(nom);
+    cuisine.q = champ.value = m.join(", ");
+    marquer();
+  };
+  const champ = h("input", {
+    type: "search", id: "quoi-cuisiner", value: cuisine.q, placeholder: "courgettes, poulet, crème…", autocomplete: "off", enterKeyHint: "search",
+    oninput: () => { cuisine.q = champ.value; marquer(); }, onkeydown: (e) => { if (e.key === "Enter") chercherIdees(); },
+  });
+  marquer();
+  const idees = cuisine.idees;
+  return [
+    h("h2", {}, "Des idées sur Marmiton"),
+    h("p", { class: "aide" }, noms.length ? "Touche ce que tu veux utiliser, ou écris-le : Caddie cherche sur Marmiton des recettes avec ces ingrédients." : "Écris deux ou trois ingrédients : Caddie cherche sur Marmiton des recettes qui les utilisent."),
+    noms.length > 0 && h("div", { class: "pastilles", style: "margin-bottom: 10px" },
+      pastilles,
+      noms.length > montres.length && h("button", { type: "button", onclick: () => { cuisine.tout = true; afficher(); } }, `+ ${noms.length - montres.length} autres`)),
+    h("label", { class: "cache", for: "quoi-cuisiner" }, "Ingrédients à utiliser"),
+    h("div", { class: "ligne" },
+      h("div", { class: "large" }, champ),
+      h("button", { type: "button", class: "principal haut", disabled: cuisine.ideesEnCours, onclick: chercherIdees }, cuisine.ideesEnCours ? "Recherche…" : "Chercher")),
+    cuisine.ideesErreur && h("p", { class: "alerte" }, "Recherche impossible : " + cuisine.ideesErreur + "."),
+    idees && [
+      h("h2", { class: "rayon" }, idees.recettes.length ? `Sur ${idees.site}, avec « ${idees.demande} »` : `Rien sur ${idees.site} avec « ${idees.demande} » : essaie avec moins d'ingrédients`),
+      idees.recettes.map((x) =>
+        h("div", { class: "carte idee" },
+          h("div", { class: "photo" + (x.image ? "" : " vide") }, photo(x)),
+          h("div", { class: "large" },
+            h("a", { class: "titre", href: x.lien, target: "_blank", rel: "noopener noreferrer", title: `Ouvrir la recette sur ${idees.site}` }, x.nom, " ", icone("lien", 15, 2.2)),
+            h("div", { class: "actions" },
+              h("button", { type: "button", class: "haut", disabled: lecture, onclick: () => ajouterIdee(x) }, lecture ? "Lecture…" : "Ajouter à mes recettes"))))),
+      idees.recettes.length > 0 && h("p", { class: "aide" }, `Touche un titre pour lire la recette sur ${idees.site}. « Ajouter à mes recettes » la recopie dans ton carnet ; il te reste à choisir tes produits pour ses ingrédients.`),
+    ],
+  ];
+}
+
+/** « Que cuisiner ? » : d'abord ses propres recettes, celles qui utilisent ce qui presse en tête ; puis des idées d'ailleurs. */
+function vueCuisiner() {
+  if (!cuisine.recettes && !cuisine.enCours && !cuisine.erreur) chargerCuisine();
+  const vides = !carnet.reserves.articles.length;
+  const recettes = cuisine.recettes ?? [];
+  // Les premières seulement : au-delà, il ne reste souvent qu'un oignon en commun, et les idées sont plus bas.
+  const montrees = cuisine.toutes ? recettes : recettes.slice(0, 5);
+  return [
+    h("p", { style: "margin-top: 0" }, h("a", { href: "#reserves" }, "‹ Mes réserves")),
+    h("h2", { style: "margin-top: 0" }, "Avec mes recettes"),
+    vides ? h("p", { class: "aide" }, "Tes réserves sont vides : note ce que tu as, et tes recettes faisables apparaîtront ici.")
+      : cuisine.erreur ? [h("p", { class: "alerte" }, "Lecture impossible : " + cuisine.erreur), h("div", { class: "actions" }, h("button", { type: "button", class: "haut", onclick: () => { cuisine.erreur = ""; afficher(); } }, "Réessayer"))]
+      : !cuisine.recettes ? h("p", { class: "aide" }, "Je regarde tes recettes…")
+      : !recettes.length ? h("p", { class: "aide" }, "Aucune de tes recettes n'utilise ce que tu as noté dans tes réserves.")
+      : [
+          h("p", { class: "aide" }, "Tes recettes qui utilisent ce que tu as : d'abord celles qui finissent ce qui presse, puis celles où il manque le moins."),
+          montrees.some((x) => x.la.some((l) => l.proche)) && h("p", { class: "aide" }, "≈ : pas le produit exact de la recette, mais il porte le même nom."),
+          montrees.map(carteCuisine),
+          recettes.length > montrees.length && h("div", { class: "actions" },
+            h("button", { type: "button", class: "haut", onclick: () => { cuisine.toutes = true; afficher(); } }, `Voir les ${recettes.length - montrees.length} autres recettes`)),
+        ],
+    blocIdees(),
+  ];
+}
+
+// ------------------------------------------------------------ sélection
+
+/**
+ * Demande au Drive ce qu'il en est d'un produit sorti des « produits habituels » (ou indisponible) : y est-il encore,
+ * à quel prix, et que propose-t-il à la place. Le service ne pose la question qu'une fois par jour et par produit.
+ */
+async function demanderAuDrive(x) {
+  const id = String(x.id);
+  if (drive.has(id)) return;
+  const d = { enCours: true, erreur: "", r: null, ouvert: false };
+  drive.set(id, d);
+  try {
+    d.r = await api(`api/propositions?id=${encodeURIComponent(id)}&libelle=${encodeURIComponent(x.libelle)}`);
+    // Toujours au Drive : la ligne de la sélection prend le prix et la photo du jour.
+    const e = entree(id);
+    const m = d.r.meme;
+    if (m && e) {
+      Object.assign(e, { prix: m.prix, prixPromo: m.prixPromo, prixUnite: m.prixUnite ?? e.prixUnite, image: m.image ?? e.image, url: m.url ?? e.url });
+      sauverSelection();
+    }
+  } catch (e) {
+    d.erreur = e.message;
+  }
+  d.enCours = false;
+  if (route()[0] === "selection") afficher();
+}
+
+/** Met un produit proposé par le Drive à la place d'un autre, avec la même quantité, sous le même plat. */
+function prendre(ancien, p, plat) {
+  const qte = entree(ancien.id)?.qte ?? ancien.qte ?? 1;
+  poser(p, (entree(p.id)?.qte ?? 0) + qte, plat);
+  if (entree(ancien.id)) poser(ancien, 0);
+  afficher();
+}
+
+/**
+ * Sous une ligne : ce que le Drive répond pour ce produit. « absent » : la ligne n'est pas dans la sélection
+ * (ingrédient indisponible d'un plat), les propositions s'y ajoutent au lieu de la remplacer.
+ */
+function reponseDuDrive(x, plat, absent) {
+  const id = String(x.id);
+  const d = drive.get(id);
+  if (!d) return null;
+  if (d.enCours) return h("div", { class: "mot" }, "Recherche sur le Drive…");
+  if (d.erreur) {
+    return h("div", { class: "mot souci" }, "Le Drive n'a pas répondu (" + d.erreur + ")." + (absent ? "" : " Le produit sera cherché au moment de l'envoi."),
+      h("button", { type: "button", class: "petit", onclick: () => { drive.delete(id); demanderAuDrive(x); afficher(); } }, "Réessayer"));
+  }
+  const { meme, autres } = d.r;
+  const simple = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const enRayon = Boolean(meme && meme.dispo);
+  const renomme = meme && simple(meme.libelle) !== simple(x.libelle);
+  const montrer = !enRayon || d.ouvert ? autres : [];
+  return [
+    h("div", { class: "mot" + (enRayon ? "" : " souci") },
+      enRayon
+        ? (absent ? "De nouveau en rayon sur le Drive" : "Toujours au Drive") + (renomme ? `, sous le nom « ${meme.libelle} »` : "") + "."
+        : (meme ? "Indisponible en ce moment sur le Drive." : "Introuvable sur le Drive.") + (autres.length ? " Le Drive propose à la place :" : " Pas de proposition : à choisir toi-même sur le Drive."),
+      enRayon && absent && h("button", { type: "button", class: "petit", onclick: () => { poser(meme, x.qte ?? 1, plat); afficher(); } }, "Ajouter"),
+      enRayon && autres.length > 0 && h("button", { type: "button", class: "petit", onclick: () => { d.ouvert = !d.ouvert; afficher(); } }, d.ouvert ? "Masquer les autres choix" : "Voir d'autres choix")),
+    montrer.length > 0 && h("div", { class: "choix" }, montrer.map((p) =>
+      h("div", { class: "tete" },
+        cadre(p),
+        h("div", { class: "large" },
+          h("div", { class: "nom" }, p.libelle),
+          h("div", { class: "detail" }, [euros(prixDe(p)), p.prixUnite].filter(Boolean).join(" · "))),
+        h("button", { type: "button", class: "haut", onclick: () => prendre(x, p, plat) }, "Prendre")))),
+  ];
+}
+
+function rangProduit(x, mot, commun, encore) {
+  return h("div", { class: "rang" },
+    h("div", { class: "tete" },
+      cadre(x),
+      h("div", { class: "large" },
+        h("div", { class: "nom" }, x.libelle),
+        h("div", { class: "detail" }, prixDe(x) == null ? "prix lu à l'envoi" : x.qte > 1 ? `${x.qte} × ${euros(prixDe(x))} = ${euros(x.qte * prixDe(x))}` : euros(prixDe(x)))),
+      pas(x, true)),
+    encore && h("div", { class: "mot encore" }, encore),
+    commun && h("div", { class: "mot commun" }, commun),
+    typeof mot === "string" ? h("div", { class: "mot" }, mot) : mot ? reponseDuDrive(x, mot.plat, false) : null);
+}
+
+function vueSelection() {
+  const plats = carnet.recettes.filter((r) => sel.plats.includes(r.nom));
+  // Sous « Mes produits » : ce qui n'est rattaché à aucun plat affiché (y compris un plat renommé ou supprimé depuis).
+  const affiches = new Set(plats.map((r) => r.nom));
+  const groupes = [["Mes produits", sel.produits.filter((x) => !x.plat || !affiches.has(x.plat))]];
+  for (const r of plats) groupes.push([r.nom, sel.produits.filter((x) => x.plat === r.nom), r]);
+  const mots = new Map(); // identifiant → remarque sous la ligne
+  const indispos = [], reserves = [], aChoisir = [];
+  for (const r of plats) {
+    const l = lignesPlat(r);
+    for (const x of l.envoyer) {
+      if (x.remplace) mots.set(String(x.id), `Remplace « ${x.remplace} », qui n'est pas en rayon en ce moment.`);
+      else if (!x.habituel && entree(x.id)) {
+        // Plus dans les produits habituels : on demande au Drive s'il l'a toujours, et sinon ce qu'il propose.
+        mots.set(String(x.id), { plat: r.nom });
+        demanderAuDrive(entree(x.id));
+      }
+    }
+    indispos.push(...l.indispo.map((x) => [r, x]));
+    reserves.push(...l.reserve.filter((x) => x.id && !entree(x.id)).map((x) => [r, x]));
+    aChoisir.push(...l.aChoisir.map((x) => x.texte));
+  }
+  // Un produit demandé par plusieurs plats n'est qu'une fois dans la sélection, quantités additionnées. On le dit
+  // sous sa ligne (« Compté pour 2 plats »), et sous chaque autre plat qui compte dessus, pour qu'on puisse juger
+  // d'un coup d'œil si un seul paquet suffit.
+  const pour = new Map(); // identifiant → { noms des plats de la sélection qui en ont besoin, quantité demandée en tout }
+  for (const r of plats) {
+    for (const x of lignesPlat(r).envoyer) {
+      const p = pour.get(String(x.id)) ?? { noms: [], qte: 0, depuis: x.depuis ?? null, intervalle: x.intervalle ?? null, ligne: x, plat: r };
+      if (!p.noms.includes(r.nom)) p.noms.push(r.nom);
+      p.qte += x.qte ?? 1;
+      pour.set(String(x.id), p);
+    }
+  }
+  const enMots = (noms) => (noms.length > 1 ? noms.slice(0, -1).join(", ") + " et " + noms[noms.length - 1] : noms[0]);
+  const commun = (x) => {
+    const p = pour.get(x.id);
+    if (!p) return null;
+    if (p.noms.length > 1) return `${x.qte >= p.qte ? "Compté pour" : "Sert à"} ${p.noms.length} plats : ${enMots(p.noms)}.`;
+    return x.plat !== p.noms[0] ? `Aussi pour ${p.noms[0]}.` : null;
+  };
+  // Un ingrédient acheté dans la semaine, et pas encore dû d'après son rythme habituel : il en reste peut-être. On
+  // le dit sous sa ligne, avec de quoi le retirer d'un appui (demandé : éviter les doublons et le tour des placards).
+  // Seulement pour les ingrédients des plats : ce qu'on a choisi soi-même dans « À racheter », on le veut.
+  const encore = (x) => {
+    const p = pour.get(x.id);
+    if (!p || p.depuis == null || p.depuis > RECENT_J || (p.intervalle && p.depuis >= 0.75 * p.intervalle)) return null;
+    const quand = p.depuis <= 0 ? "aujourd'hui" : p.depuis === 1 ? "hier" : `il y a ${Math.round(p.depuis)} jours`;
+    return [`Acheté ${quand} : tu en as peut-être encore.`, h("button", { type: "button", class: "petit", onclick: () => { poser(x, 0); afficher(); } }, "Retirer")];
+  };
+  // Mieux qu'une supposition : l'ingrédient d'un plat est noté dans les réserves. Même remarque, même bouton.
+  const enReserves = (x) => {
+    const la = pour.get(x.id) ? (carnet.reserves?.articles ?? []).filter((a) => a.produit != null && String(a.produit) === String(x.id)) : [];
+    if (!la.length) return null;
+    const n = la.reduce((s, a) => s + a.qte, 0);
+    return [`Tu en as déjà ${n > 1 ? n + " " : ""}${[...new Set(la.map((a) => auLieu(a.lieu)))].join(" et ")}, d'après tes réserves.`,
+      h("button", { type: "button", class: "petit", onclick: () => { poser(x, 0); afficher(); } }, "Retirer")];
+  };
+  // Ce qu'on a retiré de la sélection alors qu'un plat le demande : rappelé plus bas, pour pouvoir le remettre.
+  const retires = [...pour.values()].filter((p) => !entree(p.ligne.id)).map((p) => [p.plat, { ...p.ligne, qte: p.qte }, enMots(p.noms)]);
+  // Même règle pour ce qui est « en réserve » : un produit que deux plats demandent n'est rappelé qu'une fois.
+  const enReserve = new Map();
+  for (const [r, x] of reserves) {
+    if (retires.some(([, y]) => String(y.id) === String(x.id))) continue;
+    const e = enReserve.get(String(x.id)) ?? [r, x, []];
+    if (!e[2].includes(r.nom)) e[2].push(r.nom);
+    enReserve.set(String(x.id), e);
+  }
+  const rappels = [...[...enReserve.values()].map(([r, x, noms]) => [r, x, enMots(noms)]), ...retires];
+  const ailleurs = (r) => [...new Set(lignesPlat(r).envoyer.map((l) => entree(l.id)).filter((e) => e && e.plat !== r.nom))]
+    .map((e) => `${court(e.libelle)} (${e.plat && affiches.has(e.plat) ? "avec " + e.plat : "dans Mes produits"})`);
+  if (!sel.produits.length && !plats.length) {
+    return [h("p", {}, h("a", { href: "#racheter" }, "‹ Continuer mes courses")), h("p", { class: "aide" }, "Ta sélection est vide. Ajoute des produits ou des plats, ils apparaîtront ici avant d'être envoyés.")];
+  }
+  return [
+    h("p", { style: "margin-top: 0" }, h("a", { href: "#racheter" }, "‹ Continuer mes courses")),
+    carteEtat(),
+    h("p", { class: "aide" }, "Vérifie, ajuste les quantités, puis envoie. Rien ne part au Drive avant le bouton du bas."),
+    groupes.filter(([, lignes, r]) => lignes.length || (r && ailleurs(r).length)).map(([nom, lignes, r]) => [
+      h("h2", { class: "rayon" }, nom),
+      lignes.length > 0 && h("div", { class: "carte lignes" }, lignes.map((x) => rangProduit(x, mots.get(x.id), commun(x), enReserves(x) ?? encore(x)))),
+      r && ailleurs(r).length > 0 && h("p", { class: "aide ailleurs" }, "Déjà compté ailleurs : " + ailleurs(r).join(", ") + "."),
+    ]),
+    indispos.length > 0 && [
+      h("h2", { class: "rayon" }, "Indisponible en ce moment, pas envoyé"),
+      h("div", { class: "carte lignes" }, indispos.map(([r, x]) =>
+        h("div", { class: "rang" },
+          h("div", { class: "tete" },
+            cadre(x),
+            h("div", { class: "large" }, h("div", { class: "nom" }, x.libelle), h("div", { class: "detail" }, "pour : " + r.nom)),
+            !drive.has(String(x.id)) && h("button", { type: "button", class: "haut", onclick: () => { demanderAuDrive(x); afficher(); } }, "Remplacer")),
+          reponseDuDrive(x, r.nom, true))))],
+    rappels.length > 0 && [
+      h("h2", { class: "rayon" }, "Déjà en réserve, pas envoyé"),
+      h("div", { class: "carte lignes" }, rappels.map(([r, x, pourQui]) =>
+        h("div", { class: "rang" },
+          h("div", { class: "tete" },
+            cadre(x),
+            h("div", { class: "large" }, h("div", { class: "nom" }, x.libelle), h("div", { class: "detail" }, "pour : " + (pourQui ?? r.nom))),
+            h("button", { type: "button", class: "haut", onclick: () => { poser(x, x.qte, r.nom); afficher(); } }, "Ajouter")))))],
+    aChoisir.length > 0 && h("p", { class: "aide" }, "À prendre toi-même sur le Drive (jamais acheté) : " + [...new Set(aChoisir)].join(", ") + "."),
+    h("div", { class: "actions", style: "margin-top: 18px" }, h("button", { type: "button", class: "danger haut", onclick: viderSelection }, "Vider ma sélection")),
+  ];
+}
+
+function viderSelection() {
+  if (!confirm("Retirer tout ce qui est dans ta sélection ? Le panier du Drive n'est pas touché.")) return;
+  sel = { produits: [], plats: [] };
+  sauverSelection();
+  afficher();
+}
+
+async function mettreAuPanier() {
+  const produits = sel.produits.map((x) => ({ id: x.id, libelle: x.libelle, qte: x.qte }));
+  if (!produits.length) return;
+  const plats = carnet.recettes.filter((r) => sel.plats.includes(r.nom));
+  const rappel = {
+    aChoisir: [...new Set(plats.flatMap((r) => lignesPlat(r).aChoisir.map((x) => x.texte)))],
+    indispo: [...new Set(plats.flatMap((r) => lignesPlat(r).indispo.map((x) => court(x.libelle))))],
+  };
+  const articles = produits.reduce((n, x) => n + x.qte, 0);
+  envoi = { enCours: true, texte: "Envoi de la sélection…" };
+  location.hash = "panier";
+  afficher();
+  window.scrollTo(0, 0);
+  try {
+    const avant = (await api("api/suivi")).remplissage?.date ?? null;
+    await api("api/panier", json("POST", { produits }));
+    let fini = null;
+    for (let i = 0; i < 200 && !fini; i++) {
+      await new Promise((ok) => setTimeout(ok, 2000));
+      const s = await api("api/suivi");
+      if (s.activite === "au repos" && s.remplissage && s.remplissage.date !== avant) fini = s;
+      else if ($("envoi-suivi")) $("envoi-suivi").textContent = `${pluriel(articles, "article")} à mettre au panier, une à deux secondes par produit (${s.activite}).`;
+    }
+    envoi = fini ? { bilan: fini.remplissage, etat: fini.etat, message: fini.message, rappel } : { erreur: "Pas de réponse du service après plusieurs minutes." };
+    if (fini && fini.remplissage.ajoutes.length) {
+      // Ce qui n'a pas pu être mis au panier reste dans la sélection, pour une nouvelle tentative. Si rien n'est
+      // parti (site qui refuse, captcha), la sélection reste entière, avec ses plats.
+      const rates = new Set([...fini.remplissage.echecs.map((e) => e.s), ...fini.remplissage.non_trouves]);
+      sel = { produits: sel.produits.filter((x) => rates.has(x.libelle)).map((x) => ({ ...x, plat: null })), plats: [] };
+      await envoyerSelection();
+    }
+  } catch (e) {
+    envoi = { erreur: e.message };
+  }
+  const garde = envoi;
+  await charger();
+  envoi = garde;
+  afficher();
+}
+
+// ------------------------------------------------------------ panier du Drive
+
+function carteBilan() {
+  if (!envoi) return null;
+  if (envoi.enCours) return h("div", { class: "carte" }, h("div", { class: "titre" }, "Remplissage du panier…"), h("div", { class: "sous", id: "envoi-suivi" }, envoi.texte));
+  const fermer = h("div", { class: "actions" }, h("button", { type: "button", onclick: () => { envoi = null; afficher(); } }, "OK"));
+  if (envoi.erreur) return h("div", { class: "carte bilan souci" }, h("div", { class: "titre" }, "Le panier n'a pas pu être rempli"), h("div", { class: "sous" }, envoi.erreur), fermer);
+  const b = envoi.bilan, r = envoi.rappel;
+  const liste = (titre, elements) => elements.length > 0 && h("div", { class: "sous" }, titre, h("ul", { class: "simple" }, elements.map((e) => h("li", {}, e))));
+  const soucis = b.echecs.length + b.non_trouves.length;
+  return h("div", { class: "carte bilan" + (b.ajoutes.length ? "" : " souci") },
+    h("div", { class: "titre" }, b.ajoutes.length > 0 && icone("coche", 20, 2.6), `${pluriel(b.ajoutes.length, "produit")} mis au panier du Drive`),
+    envoi.etat !== "ok" && h("div", { class: "sous" }, envoi.message || "Le service signale un problème avec le site."),
+    liste("Pas ajoutés, gardés dans ta sélection :", b.echecs.map((e) => `${court(e.s)} : ${e.r}`).concat(b.non_trouves)),
+    liste("Quantité limitée par le site :", b.limites.map((q) => `${court(q.s)} : ${q.q} au lieu de ${q.v}`)),
+    liste("Indisponibles, pas envoyés :", r.indispo),
+    liste("À prendre toi-même sur le Drive :", r.aChoisir),
+    h("div", { class: "sous" }, soucis ? "Le reste est dans le panier ci-dessous." : "Il reste à vérifier le panier, choisir le créneau et payer sur le Drive."),
+    fermer);
+}
+
+/**
+ * L'application E.Leclerc Drive : son identifiant sur Android, et l'adresse que le site déclare comme ouvrant
+ * l'application (lien universel sur iPhone, lien d'application sur Android), relevée dans ses fichiers
+ * « .well-known ». L'ancienne adresse du bouton, le dossier du magasin, n'était pas une page.
+ */
+const APPLI_DRIVE = { paquet: "com.infomil.leclercdrive", hote: "www.leclercdrive.fr", chemin: "/passerelle/passerelle.aspx", site: "https://www.leclercdrive.fr/" };
+
+/** Aller payer : sur un téléphone, ouvrir l'application du Drive ; ailleurs, ou si elle ne s'ouvre pas, le site. */
+function boutonsDrive() {
+  const ua = navigator.userAgent;
+  const android = /Android/i.test(ua);
+  const iphone = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+  const dansHomeAssistant = /Home ?Assistant/i.test(ua);
+  const { paquet, hote, chemin, site } = APPLI_DRIVE;
+  const versLeSite = { href: site, target: "_blank", rel: "noopener noreferrer" };
+  if (!android && !iphone) {
+    return h("div", { class: "actions", style: "margin: 0 0 12px" }, h("a", { class: "bouton principal haut", style: "padding: 0 16px", ...versLeSite }, "Ouvrir le Drive pour payer"));
+  }
+  const versAppli = !android
+    // iPhone : le lien universel de l'application, ouvert hors de l'écran pour qu'iOS le lui confie.
+    ? { href: `https://${hote}${chemin}`, target: "_blank", rel: "noopener noreferrer" }
+    : dansHomeAssistant
+      // L'application Home Assistant pour Android lance une autre application par « app://identifiant ».
+      ? { href: `app://${paquet}`, target: "_top" }
+      // Navigateur Android : lien « intent », qui retombe sur le site si l'application n'est pas installée.
+      : { href: `intent://${hote}${chemin}#Intent;scheme=https;package=${paquet};S.browser_fallback_url=${encodeURIComponent(site)};end`, target: "_blank" };
+  return [
+    h("div", { class: "actions", style: "margin: 0" }, h("a", { class: "bouton principal haut", style: "padding: 0 16px", ...versAppli }, "Ouvrir l'application Leclerc Drive")),
+    h("p", { class: "aide", style: "margin: 6px 0 12px" }, "Elle ne s'ouvre pas ? ", h("a", versLeSite, "Ouvrir le site du Drive"), "."),
+  ];
+}
+
+async function relirePanier() {
+  panierEnLecture = true;
+  afficher();
+  try {
+    const r = await api("api/panier/relire", { method: "POST" });
+    carnet.panier = r.panier;
+    carnet.etat = r.etat;
+    carnet.message = r.message;
+    if (r.etat !== "ok" && r.message) dire(r.message);
+  } catch (e) {
+    dire("Panier non relu : " + e.message);
+  }
+  panierEnLecture = false;
+  afficher();
+}
+
+async function retirerDuPanier(l) {
+  retraits.add(l.id);
+  afficher();
+  try {
+    const r = await api("api/panier/retirer", json("POST", { produits: [l.libelle] }));
+    carnet.panier = r.panier;
+    carnet.etat = r.etat;
+    carnet.message = r.message;
+    if (r.panier?.lignes.some((x) => x.id === l.id)) dire(r.message || "Ce produit n'a pas pu être retiré du panier.");
+  } catch (e) {
+    dire("Retrait impossible : " + e.message);
+  }
+  retraits.delete(l.id);
+  afficher();
+}
+
+function vuePanier() {
+  const p = carnet.panier;
+  const lignes = p?.lignes ?? [];
+  const lu = p?.lu && quand(p.lu);
+  return [
+    h("p", { style: "margin-top: 0" }, h("a", { href: "#racheter" }, "‹ Continuer mes courses")),
+    carteBilan(),
+    carteEtat(),
+    boutonsDrive(),
+    !p ? h("p", { class: "aide" }, "Le panier du Drive n'a pas encore été relevé.")
+      : !lignes.length ? h("p", { class: "aide" }, "Le panier du Drive est vide" + (lu ? ` (relevé ${lu}).` : "."))
+      : [
+        h("div", { class: "carte lignes" }, lignes.map((l) =>
+          h("div", { class: "rang" },
+            h("div", { class: "tete" },
+              cadre(l),
+              h("div", { class: "large" }, h("div", { class: "nom" }, l.libelle), h("div", { class: "detail" }, `Quantité ${l.qte}` + (l.total != null ? " · " + euros(l.total) : ""))),
+              h("button", { type: "button", class: "croix", disabled: retraits.has(l.id), onclick: () => retirerDuPanier(l), "aria-label": "Retirer ce produit du panier du Drive", title: "Retirer du panier" },
+                retraits.has(l.id) ? "…" : icone("croix", 18, 2.2)))))),
+        h("div", { class: "total" }, h("span", {}, `Total du panier (${pluriel(p.articles, "article")})`), h("span", {}, euros(p.total))),
+        h("p", { class: "aide" }, (lu ? `Relevé ${lu}. ` : "") + "La croix retire un produit du panier du Drive, sans toucher au reste."),
+      ],
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "haut", onclick: relirePanier, disabled: panierEnLecture }, panierEnLecture ? "Lecture du panier…" : "Relire le panier")),
+    h("p", { class: "aide" }, "Ce que tu ajoutes depuis le site ou l'appli E.Leclerc apparaît ici après « Relire le panier »."),
+  ];
+}
+
+// ------------------------------------------------------------ carnet : une recette
+
+function nouvelleRecette() {
+  carnet.recettes.push({ nom: "", personnes: 4, brouillon: false, lien: "", source: "", ingredients: [], lignes: [] });
+  salir();
+  location.hash = `recette/${carnet.recettes.length - 1}`;
+}
+
+function infos(c) {
+  const m = [];
+  if (c.lot) m.push(c.lot);
+  if (c.prix != null) m.push(euros(c.prix));
+  if (!c.connu && !c.duCatalogue) m.push("inconnu de mes achats");
+  else if (c.dispo === false) m.push("⚠ indisponible en ce moment");
+  else if (c.habituel) m.push("disponible");
+  else m.push(c.achats > 0 ? "plus dans mes habituels, vérifié au remplissage" : "jamais acheté, vérifié au remplissage");
+  if (c.achats > 0) m.push(`acheté ${c.achats} fois`);
+  if (c.promo) m.push("promo : " + c.promo);
+  return m.join(" · ");
+}
+
+/** Un produit proposé (dans les achats ou au catalogue du Drive), à toucher pour le prendre. */
+const resultatProduit = (p, duCatalogue, action) =>
+  h("button", { class: "resultat plat", onclick: action },
+    h("div", { class: "vignettes" }, cadre(p, "fixe")),
+    h("div", { class: "large" },
+      h("div", { class: "titre" }, p.libelle),
+      h("div", { class: "sous" }, infos({ ...p, connu: !duCatalogue, duCatalogue, habituel: duCatalogue ? p.dispo : p.habituel }))));
+const choixProduit = (p, duCatalogue) => ({ ...p, actuel: p.libelle, connu: !duCatalogue, duCatalogue, habituel: Boolean(p.habituel), achats: p.achats ?? 0 });
+/** Un pense-bête reçoit son produit : il devient un ingrédient comme les autres, à la même place. */
+function donnerProduit(ing, p, duCatalogue) {
+  for (const k of ["texte", "cherche", "propositions"]) delete ing[k];
+  Object.assign(ing, { choix: [choixProduit(p, duCatalogue)], qte: 1 });
+}
+
+function ligneIngredient(r, ing, chercherAilleurs) {
+  const retirer = () => { r.ingredients.splice(r.ingredients.indexOf(ing), 1); salir(); afficher(); };
+  const basculer = () => { ing.placard = !ing.placard; salir(); afficher(); };
+  const boutons = [
+    h("button", { class: "petit", onclick: basculer }, ing.placard ? "→ À acheter" : "→ Réserve"),
+    h("button", { class: "petit danger", onclick: retirer, title: "Retirer de la recette" }, "Retirer"),
+  ];
+  if (ing.texte != null) {
+    const chercher = chercherAilleurs ?? (() => {
+      aLaPlaceDe = ing;
+      rechangePour = null;
+      recherche = { q: ing.cherche || ing.texte, achats: [], catalogue: null, enCours: false, erreur: "", aLancer: true };
+      afficher();
+      $("chercher").focus();
+      $("chercher").scrollIntoView({ block: "center" });
+    });
+    const propositions = ing.propositions ?? [];
+    return h("div", { class: "carte" },
+      h("div", { class: "titre" }, ing.texte, h("span", { class: "puce" }, "pense-bête")),
+      h("div", { class: "sous" }, propositions.length ? "Pas encore de produit. Dans tes achats, touche celui qui convient :" : "Pas de produit attitré : à choisir soi-même sur le site."),
+      propositions.map((p) => resultatProduit(p, false, () => { donnerProduit(ing, p, false); salir(); afficher(); })),
+      h("div", { class: "actions" }, h("button", { class: "petit", onclick: chercher }, propositions.length ? "Chercher un autre produit" : "Choisir un produit"), boutons));
+  }
+  const [premier, ...autres] = ing.choix;
+  const quantite = (d) => { ing.qte = Math.min(30, Math.max(1, (ing.qte ?? 1) + d)); salir(); afficher(); };
+  return h("div", { class: "carte" },
+    h("div", { class: "plat" },
+      h("div", { class: "vignettes" }, cadre(premier)),
+      h("div", { class: "large", style: "cursor: default" },
+        h("div", { class: "titre" }, premier.actuel || premier.libelle),
+        h("div", { class: "sous" }, infos(premier)))),
+    autres.map((c) => h("div", { class: "sous" }, "sinon : " + (c.actuel || c.libelle) + " (" + infos(c) + ") ",
+      h("button", { class: "petit", onclick: () => { ing.choix.splice(ing.choix.indexOf(c), 1); salir(); afficher(); } }, "ôter"))),
+    h("div", { class: "actions" },
+      h("span", { class: "qte" }, h("button", { onclick: () => quantite(-1), "aria-label": "moins" }, "−"), h("span", {}, ing.qte ?? 1), h("button", { onclick: () => quantite(1), "aria-label": "plus" }, "+")),
+      boutons[0],
+      h("button", { class: "petit", onclick: () => { rechangePour = ing; aLaPlaceDe = null; afficher(); $("chercher").focus(); $("chercher").scrollIntoView({ block: "center" }); } }, "+ Produit de rechange"),
+      boutons[1]));
+}
+
+/** « Lire la recette » : complète la recette ouverte avec ce que la page de son lien annonce. */
+async function lireLeLien(r) {
+  const lien = (r.lien ?? "").trim();
+  if (!lien) return dire("Colle d'abord le lien de la recette.");
+  if (lecture) return;
+  lecture = true;
+  afficher();
+  try {
+    const n = await verserLeLien(r, lien);
+    salir();
+    dire(n ? `${pluriel(n, "ingrédient")} ${n > 1 ? "lus" : "lu"} : choisis un produit pour chacun.` : "Cette recette n'apporte aucun nouvel ingrédient.");
+  } catch (e) {
+    dire("Lecture impossible : " + e.message + ".");
+  }
+  lecture = false;
+  afficher();
+}
+
+function vueRecette(r, n) {
+  const champ = (cle, type, attributs = {}) =>
+    h("input", { type, value: r[cle] ?? "", ...attributs, oninput: (e) => { r[cle] = type === "number" ? (parseInt(e.target.value, 10) || null) : e.target.value; salir(); } });
+  const acheter = r.ingredients.filter((i) => !i.placard);
+  const reserve = r.ingredients.filter((i) => i.placard);
+  const supprimer = () => {
+    if (!confirm(`Supprimer la recette « ${r.nom || "sans nom"} » ?`)) return;
+    carnet.recettes.splice(n, 1);
+    salir();
+    location.hash = "recettes";
+  };
+  return [
+    h("p", { style: "margin-top: 0" }, retourMenus ? h("a", { href: retourMenus }, retourMenus === "#completer" ? "‹ Retour aux ingrédients à compléter" : retourMenus.startsWith("#reserves") ? "‹ Retour à « Que cuisiner ? »" : "‹ Retour aux menus") : h("a", { href: "#recettes" }, "‹ Toutes les recettes")),
+    retourMenus && !r.ingredients.length && h("p", { class: "aide" }, "Indique ce qu'il faut acheter pour ce plat, puis « Terminé » : ses ingrédients rejoindront ta sélection."),
+    h("div", { class: "ligne" },
+      h("div", { class: "large" }, h("label", {}, "Nom du plat"), champ("nom", "text", { placeholder: "Couscous" })),
+      h("div", { style: "width: 96px" }, h("label", {}, "Personnes"), champ("personnes", "number", { min: 1, max: 99 }))),
+    h("label", { for: "lien-recette" }, "Lien vers la recette (facultatif)"),
+    h("div", { class: "ligne" },
+      h("div", { class: "large" }, champ("lien", "url", { id: "lien-recette", placeholder: "https://…" })),
+      h("button", { type: "button", class: "haut", disabled: lecture, onclick: () => lireLeLien(r) }, lecture ? "Lecture…" : "Lire la recette")),
+    h("p", { class: "aide", style: "margin: 6px 0 0" }, "Avec le lien d'une recette (application Moulinex, Marmiton…), « Lire la recette » reprend ses ingrédients : il reste à choisir un produit pour chacun."),
+    // Décochée pour un brunch ou le repas des enfants : « Proposer des dîners » laisse ce plat de côté.
+    h("label", { class: "coche" }, h("input", { type: "checkbox", checked: r.proposer !== false, onchange: (e) => { r.proposer = e.target.checked; salir(); } }), "À proposer pour les dîners"),
+    r.brouillon && h("label", {}, h("input", { type: "checkbox", checked: true, onchange: (e) => { r.brouillon = e.target.checked; salir(); } }), " Brouillon à valider (décocher une fois la recette vérifiée)"),
+    h("h2", {}, rechangePour ? "Produit de rechange" : aLaPlaceDe ? `Produit pour « ${aLaPlaceDe.texte} »` : "Ajouter un ingrédient"),
+    blocRecherche(r),
+    h("h2", {}, `À acheter (${acheter.length})`),
+    acheter.length ? acheter.map((i) => ligneIngredient(r, i)) : h("p", { class: "aide" }, "Rien pour l'instant."),
+    h("h2", {}, `Réserve (${reserve.length})`),
+    h("p", { class: "aide" }, "Ce qu'on a souvent déjà : pas envoyé au panier, mais proposé dans la sélection s'il en manque."),
+    reserve.map((i) => ligneIngredient(r, i)),
+    h("div", { class: "actions", style: "margin-top: 28px" }, h("button", { class: "danger", onclick: supprimer }, "Supprimer cette recette")),
+  ];
+}
+
+// ------------------------------------------------------------ carnet : recherche d'un produit pour une recette
+
+function ajouter(r, produit, duCatalogue) {
+  const choix = choixProduit(produit, duCatalogue);
+  if (aLaPlaceDe) {
+    donnerProduit(aLaPlaceDe, produit, duCatalogue);
+    aLaPlaceDe = null;
+  } else if (rechangePour) {
+    if (!rechangePour.choix.some((c) => c.libelle === choix.libelle)) rechangePour.choix.push(choix);
+    rechangePour = null;
+  } else {
+    r.ingredients.push({ choix: [choix], qte: 1, placard: false });
+  }
+  recherche = { q: "", achats: [], catalogue: null, enCours: false, erreur: "" };
+  salir();
+  afficher();
+}
+
+function blocRecherche(r) {
+  const lancer = async (q) => {
+    recherche.q = q;
+    recherche.catalogue = null;
+    recherche.erreur = "";
+    const jeton = (lancer.jeton = (lancer.jeton ?? 0) + 1);
+    recherche.achats = q.trim().length >= 2 ? await api("api/produits?q=" + encodeURIComponent(q)).catch(() => []) : [];
+    if (jeton === lancer.jeton) rafraichir();
+  };
+  const auCatalogue = async () => {
+    recherche.enCours = true;
+    recherche.erreur = "";
+    rafraichir();
+    try {
+      recherche.catalogue = await api("api/catalogue?q=" + encodeURIComponent(recherche.q.trim()));
+    } catch (e) {
+      recherche.erreur = e.message;
+    }
+    recherche.enCours = false;
+    rafraichir();
+  };
+  const resultats = h("div", {});
+  const ligne = (p, duCatalogue) => resultatProduit(p, duCatalogue, () => ajouter(r, p, duCatalogue));
+  function rafraichir() {
+    const q = recherche.q.trim();
+    resultats.replaceChildren(h("div", {},
+      (q.length < 2 ? [] : [
+        recherche.achats.length ? h("div", { class: "aide" }, "Dans mes achats :") : h("div", { class: "aide" }, "Rien dans mes achats pour « " + q + " »."),
+        ...recherche.achats.map((p) => ligne(p, false)),
+        h("div", { class: "actions" },
+          h("button", { onclick: auCatalogue, disabled: recherche.enCours }, recherche.enCours ? "Recherche sur le site…" : `Chercher « ${q} » au catalogue du Drive`),
+          !rechangePour && !aLaPlaceDe && h("button", { onclick: () => { r.ingredients.push({ texte: q, placard: false }); recherche.q = ""; salir(); afficher(); } }, `Ajouter « ${q} » comme pense-bête`)),
+        recherche.erreur && h("p", { class: "alerte" }, "Recherche impossible : " + recherche.erreur),
+        recherche.catalogue && h("div", { class: "aide" }, recherche.catalogue.length ? "Au catalogue du Drive :" : "Rien au catalogue pour « " + q + " »."),
+        ...(recherche.catalogue ?? []).map((p) => ligne(p, true)),
+      ])),
+    );
+  }
+  let minuterie;
+  const champ = h("input", {
+    type: "search", id: "chercher", value: recherche.q, placeholder: "lardons, riz, tomates pelées…", autocomplete: "off",
+    oninput: (e) => { clearTimeout(minuterie); const q = e.target.value; minuterie = setTimeout(() => lancer(q), 250); },
+  });
+  rafraichir();
+  // « Choisir un produit » d'un pense-bête : la recherche part toute seule sur le nom de l'ingrédient.
+  if (recherche.aLancer) {
+    recherche.aLancer = false;
+    lancer(recherche.q);
+  }
+  return h("div", {},
+    aLaPlaceDe && h("p", { class: "aide" }, "Le produit que tu touches remplacera ce pense-bête. ",
+      h("button", { class: "petit", onclick: () => { aLaPlaceDe = null; afficher(); } }, "Annuler")),
+    !rechangePour && !aLaPlaceDe && h("p", { class: "aide" }, "Tape quelques lettres (lardons, riz…) : les produits que tu as déjà achetés s'affichent dessous, touche celui que tu veux. S'il n'y est pas, un bouton permet de le chercher dans le catalogue du Drive."),
+    rechangePour && h("p", { class: "aide" }, "Pris si « " + (rechangePour.choix[0].actuel || rechangePour.choix[0].libelle) + " » manque. ",
+      h("button", { class: "petit", onclick: () => { rechangePour = null; afficher(); } }, "Annuler")),
+    champ, resultats);
+}
+
+// ------------------------------------------------------------ carnet : besoins
+
+const infosAchat = (p) =>
+  [p.lot, p.achats > 0 ? `acheté ${p.achats} fois` : "jamais acheté", p.depuis != null ? `dernier achat il y a ${p.depuis} j` : null, p.habituel ? null : "plus dans mes habituels"]
+    .filter(Boolean)
+    .join(" · ");
+
+function cadenceBesoin(b) {
+  if (!b.produits.length) return "Aucun produit pour l'instant.";
+  const m = [pluriel(b.produits.length, "produit")];
+  if (b.intervalle != null && b.nbAchats >= 4) m.push(`racheté tous les ~${Math.round(b.intervalle)} j`);
+  if (b.depuis != null) m.push(`dernier achat il y a ${b.depuis} j`);
+  return m.join(" · ");
+}
+
+function vueBesoins() {
+  return [
+    h("p", { style: "margin-top: 0" }, h("a", { href: "#besoins" }, "‹ Retour aux courses")),
+    h("p", { class: "aide" }, "Ce que tu rachètes sans cesse, même en changeant de marque : eau, coton, papier toilette… Chaque besoin regroupe les produits que tu as déjà achetés pour lui. Quand il est temps d'en reprendre, il apparaît dans « Besoins »."),
+    ...carnet.besoins.map((b, i) =>
+      h("div", { class: "carte plat" },
+        h("div", { class: "large", onclick: () => { location.hash = `besoin/${i}`; } },
+          h("div", { class: "titre" }, b.nom || "(sans nom)", b.aEcheance && h("span", { class: "puce alerte" }, "à racheter")),
+          h("div", { class: "sous" }, cadenceBesoin(b)),
+          b.produits.length > 0 && h("div", { class: "sous" }, b.produits.slice(0, 3).map((p) => court(p.libelle)).join(", ") + (b.produits.length > 3 ? "…" : ""))),
+        h("a", { class: "bouton petit", href: `#besoin/${i}` }, "Modifier"))),
+    h("div", { class: "actions" }, h("button", { onclick: nouveauBesoin }, "+ Nouveau besoin")),
+  ];
+}
+
+function nouveauBesoin() {
+  carnet.besoins.push({ nom: "", produits: [], nbAchats: 0, intervalle: null, depuis: null, aEcheance: false });
+  salir();
+  location.hash = `besoin/${carnet.besoins.length - 1}`;
+}
+
+/** Recherche dans mes achats pour compléter un besoin. Champ vide : propositions tirées du nom du besoin. */
+function blocRechercheBesoin(b) {
+  const resultats = h("div", {});
+  let jeton = 0;
+  const montrer = async () => {
+    const tape = rechercheBesoin.trim().length >= 2;
+    const q = tape ? rechercheBesoin.trim() : b.nom.trim();
+    const mien = ++jeton;
+    const trouves = q.length >= 2 ? await api("api/produits?q=" + encodeURIComponent(q)).catch(() => []) : [];
+    if (mien !== jeton) return;
+    const dedans = new Set(b.produits.map((p) => p.libelle));
+    const reste = trouves.filter((p) => p.achats > 0 && !dedans.has(p.libelle));
+    resultats.replaceChildren(h("div", {},
+      q.length < 2
+        ? h("div", { class: "aide" }, "Donne un nom au besoin, ou tape quelques lettres : tes achats correspondants s'affichent ici.")
+        : h("div", { class: "aide" }, reste.length ? (tape ? "Dans mes achats :" : `Dans mes achats, d'après le nom « ${q} » :`) : `Rien d'autre dans mes achats pour « ${q} ».`),
+      reste.map((p) =>
+        h("button", { class: "resultat plat", onclick: () => { b.produits.push(p); salir(); afficher(); } },
+          h("div", { class: "vignettes" }, cadre(p, "fixe")),
+          h("div", { class: "large" },
+            h("div", { class: "titre" }, p.libelle),
+            h("div", { class: "sous" }, infosAchat(p)))))));
+  };
+  let minuterie;
+  const champ = h("input", {
+    type: "search", id: "chercher-besoin", value: rechercheBesoin, placeholder: "eau, coton, papier toilette…", autocomplete: "off",
+    oninput: (e) => { rechercheBesoin = e.target.value; clearTimeout(minuterie); minuterie = setTimeout(montrer, 250); },
+  });
+  montrer();
+  return h("div", {},
+    h("p", { class: "aide" }, "Touche les produits qui répondent à ce besoin. Seuls tes achats sont proposés : c'est leur rythme qui dit quand en reprendre."),
+    champ, resultats);
+}
+
+function vueBesoin(b, n) {
+  const supprimer = () => {
+    if (!confirm(`Supprimer le besoin « ${b.nom || "sans nom"} » ?`)) return;
+    carnet.besoins.splice(n, 1);
+    salir();
+    location.hash = "familles";
+  };
+  return [
+    h("p", { style: "margin-top: 0" }, h("a", { href: "#familles" }, "‹ Tous les besoins")),
+    h("label", {}, "Nom du besoin"),
+    // Le nom sert aussi à proposer des produits : les propositions sont refaites quand on quitte le champ.
+    h("input", { type: "text", value: b.nom, placeholder: "Eau", oninput: (e) => { b.nom = e.target.value; salir(); }, onchange: () => afficher() }),
+    h("h2", {}, "Ajouter un produit"),
+    blocRechercheBesoin(b),
+    h("h2", {}, `Produits de ce besoin (${b.produits.length})`),
+    b.produits.length
+      ? b.produits.map((p) =>
+          h("div", { class: "carte plat" },
+            h("div", { class: "vignettes" }, cadre(p)),
+            h("div", { class: "large", style: "cursor: default" },
+              h("div", { class: "titre" }, p.libelle),
+              h("div", { class: "sous" }, infosAchat(p))),
+            h("button", { class: "petit danger", onclick: () => { b.produits.splice(b.produits.indexOf(p), 1); salir(); afficher(); } }, "Retirer")))
+      : h("p", { class: "aide" }, "Aucun produit pour l'instant."),
+    h("p", { class: "aide" }, "Le rythme de rachat est recalculé quand tu as terminé."),
+    h("div", { class: "actions", style: "margin-top: 28px" }, h("button", { class: "danger", onclick: supprimer }, "Supprimer ce besoin")),
+  ];
+}
+
+// ------------------------------------------------------------ démarrage
+
+$("reessayer").addEventListener("click", () => sauverCarnet());
+// « Terminé » ramène d'où l'on vient ; l'enregistrement, lui, est déjà fait ou part à l'instant (voir « hashchange »).
+$("termine").addEventListener("click", () => {
+  location.hash = retourMenus ? retourMenus.slice(1) : route()[0] === "besoin" ? "familles" : "recettes";
+});
+$("theme").addEventListener("click", () => theme(true));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => theme(false));
+// Zoom : survol à la souris (pas au doigt, où le survol n'existe pas), appui ou touche Entrée pour l'ouvrir en grand.
+const survol = matchMedia("(hover: hover) and (pointer: fine)");
+document.addEventListener("mouseover", (e) => {
+  const c = survol.matches && e.target.closest?.(".photo[data-image]");
+  if (c && !$("zoom").classList.contains("visible")) montrerLoupe(c);
+});
+document.addEventListener("mouseout", (e) => {
+  const c = e.target.closest?.(".photo[data-image]");
+  if (c && !c.contains(e.relatedTarget)) cacherLoupe();
+});
+window.addEventListener("scroll", cacherLoupe, { passive: true });
+document.addEventListener("click", (e) => {
+  const c = e.target.closest?.(".photo.zoomable");
+  if (c) ouvrirZoom(c);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if ($("zoom").classList.contains("visible")) fermerZoom();
+    else fermerFeuille();
+  }
+  else if ((e.key === "Enter" || e.key === " ") && e.target.classList?.contains("zoomable")) { e.preventDefault(); ouvrirZoom(e.target); }
+});
+$("zoom").addEventListener("click", (e) => { if (e.target === $("zoom")) fermerZoom(); });
+$("feuille").addEventListener("click", (e) => { if (e.target === $("feuille")) fermerFeuille(); });
+// L'écran reste ouvert des jours dans l'appli : quand on y revient, il reprend ce que le service sait maintenant
+// (menus et sélection changés depuis un autre appareil, prix du dernier relevé).
+document.addEventListener("visibilitychange", async () => {
+  // L'écran passe à l'arrière-plan : ce qui attend d'être enregistré part tout de suite.
+  if (document.visibilityState !== "visible") {
+    if (sale) sauverCarnet();
+    return;
+  }
+  if (!carnet || sale || EDITEURS.includes(route()[0]) || feuille || envoi?.enCours || releveEnCours || Date.now() - lu < 120_000) return;
+  try {
+    await selectionAJour();
+    recevoir(await api("api/carnet"));
+    afficher();
+  } catch {}
+});
+window.addEventListener("hashchange", () => {
+  // On quitte peut-être une recette : elle part au service, et l'écran reprend ce qu'il a rendu.
+  rangerLesSansNom();
+  if (sale) sauverCarnet();
+  else adopter();
+  rechangePour = null;
+  aLaPlaceDe = null;
+  rechercheBesoin = "";
+  recherche = { q: "", achats: [], catalogue: null, enCours: false, erreur: "" };
+  // La recherche des courses est gardée d'un onglet à l'autre, mais pas quand on revient d'un autre écran.
+  if (!RUBRIQUES.includes(route()[0])) chercher = { q: "", achats: [], catalogue: null, enCours: false, erreur: "" };
+  if (route()[0] !== "recette") retourMenus = null;
+  const pourLui = route()[0] === "recette" ? suite : null;
+  suite = null;
+  if (pourLui) {
+    aLaPlaceDe = pourLui;
+    recherche = { q: pourLui.cherche || pourLui.texte, achats: [], catalogue: null, enCours: false, erreur: "", aLancer: true };
+    retourMenus = "#completer";
+  }
+  if (route()[0] === "completer") completer.charge = false;
+  // « Que cuisiner ? » est recalculé à chaque visite : une recette ou les réserves ont pu changer entre-temps.
+  cuisine.retire = null;
+  if (route().join("/") === "reserves/cuisiner") Object.assign(cuisine, { recettes: null, erreur: "" });
+  fermerZoom();
+  fermerFeuille();
+  afficher();
+  montrerOnglet();
+  window.scrollTo(0, 0);
+  if (pourLui) $("chercher")?.scrollIntoView({ block: "center" });
+});
+window.addEventListener("beforeunload", (e) => { if (sale) e.preventDefault(); });
+theme(false);
+charger();
+</script>
+</body>
+</html>

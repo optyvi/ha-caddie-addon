@@ -1,0 +1,69 @@
+# Automatisation à créer dans Home Assistant : Paramètres > Automatisations > Créer > ⋮ > Modifier en YAML,
+# tout remplacer par ce fichier, enregistrer.
+alias: Courses - Panier Leclerc rempli
+description: >-
+  Après un « Remplir le panier Leclerc », l'add-on Caddie renvoie son bilan (attribut remplissage de
+  sensor.leclerc_courses). Coche dans la liste de courses les articles qui sont bien dans le panier du Drive, et
+  envoie une notification : combien sont passés, ce que le service a choisi pour un article écrit en texte libre
+  (« lait » → le lait acheté le plus souvent), les quantités que le site a plafonnées, ce qu'il n'a pas su trouver et
+  ce qui a échoué (produit indisponible). Elle rappelle aussi les besoins de fond de maison (eau, coton, papier
+  toilette…) arrivés à échéance et restés non cochés dans « Besoin de… ? » (todo.leclerc_besoins) : c'est la question
+  « tu n'as pas besoin de… ? », posée au moment où le panier se remplit.
+  Les articles non trouvés restent non cochés dans la liste. Le créneau et le paiement se font sur le site ou l'appli.
+triggers:
+  - trigger: state
+    entity_id: sensor.leclerc_courses
+    attribute: remplissage_date
+conditions:
+  - condition: template
+    value_template: "{{ state_attr('sensor.leclerc_courses', 'remplissage') is mapping }}"
+actions:
+  - variables:
+      bilan: "{{ state_attr('sensor.leclerc_courses', 'remplissage') }}"
+  - repeat:
+      for_each: "{{ bilan.ajoutes | default([], true) }}"
+      sequence:
+        - action: todo.update_item
+          target:
+            entity_id: todo.liste_dachats
+          data:
+            item: "{{ repeat.item }}"
+            status: completed
+          continue_on_error: true
+  - action: todo.get_items
+    target:
+      entity_id: todo.leclerc_besoins
+    data:
+      status: needs_action
+    response_variable: besoins
+    continue_on_error: true
+  - variables:
+      oublis: >-
+        {{ besoins['todo.leclerc_besoins']['items'] | map(attribute='description') | select('string')
+           | map('regex_replace', ' :.*$', '') | unique | list
+           if besoins is defined and besoins is mapping else [] }}
+  - action: notify.mobile_app_mon_telephone
+    data:
+      title: Courses Leclerc
+      message: >-
+        {{ bilan.ajoutes | default([], true) | count }} article(s) dans le panier
+        {%- if state_attr('sensor.leclerc_courses', 'panier_total') is number %}
+        ({{ '%.2f' | format(state_attr('sensor.leclerc_courses', 'panier_total')) | replace('.', ',') }} €)
+        {%- endif %}.
+        {%- if bilan.choisis %}
+        Choisis pour toi : {% for c in bilan.choisis %}{{ c.s }} → {{ c.l }}{{ ', ' if not loop.last }}{% endfor %}.
+        {%- endif %}
+        {%- if bilan.limites %}
+        Quantité limitée par le site : {% for q in bilan.limites %}{{ q.s }} ({{ q.q }} au lieu de {{ q.v }}){{ ', ' if not loop.last }}{% endfor %}.
+        {%- endif %}
+        {%- if bilan.non_trouves %}
+        Non trouvés : {{ bilan.non_trouves | join(', ') }}.
+        {%- endif %}
+        {%- if bilan.echecs %}
+        Échecs : {% for e in bilan.echecs %}{{ e.s }} ({{ e.r }}){{ ', ' if not loop.last }}{% endfor %}.
+        {%- endif %}
+        {%- if oublis %}
+        Pas besoin de : {{ oublis | join(', ') | lower }} ? D'après tes habitudes c'est le moment (page Courses, « Besoin de… ? »).
+        {%- endif %}
+        Reste à choisir le créneau et à payer sur le site ou l'appli E.Leclerc.
+mode: queued

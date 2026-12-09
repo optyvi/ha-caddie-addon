@@ -1,0 +1,56 @@
+# Script à créer dans Home Assistant : Paramètres > Automatisations > Scripts > Créer > ⋮ > Modifier en YAML,
+# tout remplacer par ce fichier, enregistrer. Garder l'alias : l'identifiant du script en dépend.
+alias: Courses - Reset
+description: Vide la liste de courses et le panier E.Leclerc Drive.
+icon: mdi:cart-remove
+sequence:
+  - action: todo.get_items
+    target:
+      entity_id: todo.liste_dachats
+    data:
+      status:
+        - needs_action
+        - completed
+    response_variable: courses
+  - if:
+      - condition: template
+        value_template: "{{ courses['todo.liste_dachats']['items'] | count > 0 }}"
+    then:
+      - action: todo.remove_item
+        target:
+          entity_id: todo.liste_dachats
+        data:
+          item: "{{ courses['todo.liste_dachats']['items'] | map(attribute='uid') | list }}"
+  # Les plats cochés dans « Recettes » sont décochés aussi (et perdent leur marque « ✅ Dans Ma liste »)
+  - action: todo.get_items
+    target:
+      entity_id: todo.leclerc_recettes
+    data:
+      status: completed
+    response_variable: plats
+  - repeat:
+      for_each: "{{ plats['todo.leclerc_recettes']['items'] }}"
+      sequence:
+        - action: todo.update_item
+          target:
+            entity_id: todo.leclerc_recettes
+          data:
+            item: "{{ repeat.item.uid }}"
+            status: needs_action
+            description: "{{ (repeat.item.get('description') or '') | replace('✅ Dans Ma liste · ', '') }}"
+          continue_on_error: true
+  - action: rest_command.leclerc_vider_panier
+    response_variable: reponse
+    continue_on_error: true
+  - if:
+      - condition: template
+        value_template: "{{ reponse is not defined or reponse.status != 202 }}"
+    then:
+      - action: notify.mobile_app_mon_telephone
+        data:
+          title: Courses Leclerc
+          message: >-
+            La liste de courses est vidée, mais l'add-on Caddie n'a pas pris la demande pour le panier du Drive
+            ({{ 'pas de réponse' if reponse is not defined else 'HTTP ' ~ reponse.status }}) : il n'a pas été vidé.
+            Vérifier que l'add-on Caddie est démarré.
+mode: single

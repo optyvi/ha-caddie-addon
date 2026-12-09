@@ -1,0 +1,36 @@
+# Commandes par lesquelles Home Assistant parle à l'add-on Caddie. À ajouter dans la section `rest_command:` de la
+# configuration, puis recharger les commandes REST (ou redémarrer).
+#
+# NOM-D-HOTE : le nom d'hôte interne de l'add-on, indiqué sur sa page dans Home Assistant (de la forme
+# xxxxxxxx-caddie pour une installation depuis ce dépôt, local-caddie pour un add-on local). Le port 8588 n'est pas
+# publié sur le réseau : seul Home Assistant y accède.
+
+# Envoie la liste de courses à l'add-on, qui ajoute chaque article au panier du Drive puis rend son bilan par le
+# capteur. Appelé par le script « Courses - Remplir le panier Leclerc » avec la variable articles (liste de textes).
+leclerc_remplir_panier:
+  url: http://NOM-D-HOTE:8588/panier
+  method: post
+  content_type: application/json
+  timeout: 20
+  payload: '{{ {"articles": articles} | to_json }}'
+
+# Relit tout de suite disponibilité, prix, promotions et panier (une quinzaine de secondes).
+leclerc_actualiser:
+  url: http://NOM-D-HOTE:8588/actualiser
+  method: post
+  timeout: 20
+
+# Retire tout ce qui se trouve dans le panier du Drive, y compris ce qui y a été mis à la main sur le site.
+leclerc_vider_panier:
+  url: http://NOM-D-HOTE:8588/vider-panier
+  method: post
+  timeout: 20
+
+# Retire du panier du Drive les produits nommés (libellés exacts), sans toucher au reste. Appelé par l'automatisation
+# « Courses - Dans le panier » quand on coche une ligne de la liste « Dans le panier », avec la variable produits.
+leclerc_retirer_du_panier:
+  url: http://NOM-D-HOTE:8588/panier/retirer
+  method: post
+  content_type: application/json
+  timeout: 20
+  payload: '{{ {"produits": produits} | to_json }}'

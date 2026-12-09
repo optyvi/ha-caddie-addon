@@ -1,0 +1,59 @@
+# Automatisation à créer dans Home Assistant : Paramètres > Automatisations > Créer > ⋮ > Modifier en YAML,
+# tout remplacer par ce fichier, enregistrer.
+alias: Courses - Article coché
+description: >-
+  Quand on coche un article dans « Besoin de… ? », « À racheter » ou « Promos sur mes habituels »
+  (todo.leclerc_besoins, todo.leclerc_a_racheter, todo.leclerc_promos), l'ajoute à la liste de courses (todo.liste_dachats) s'il n'y est pas déjà, puis le retire de
+  la liste où il a été coché. Il y reviendra au prochain calcul s'il n'a pas été acheté entre-temps. La condition sur
+  le nombre d'articles évite de se réveiller à chaque ajout quand l'automatisation « Courses - Listes Leclerc »
+  remplit les listes : cocher fait baisser le compteur, remplir le fait monter.
+triggers:
+  - trigger: state
+    entity_id:
+      - todo.leclerc_besoins
+      - todo.leclerc_a_racheter
+      - todo.leclerc_promos
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.to_state is not none
+         and trigger.to_state.state | int(0) < trigger.from_state.state | int(0) }}
+actions:
+  - variables:
+      liste: "{{ trigger.entity_id }}"
+  - action: todo.get_items
+    target:
+      entity_id: "{{ liste }}"
+    data:
+      status: completed
+    response_variable: coches
+  - condition: template
+    value_template: "{{ coches[liste]['items'] | count > 0 }}"
+  - action: todo.get_items
+    target:
+      entity_id: todo.liste_dachats
+    data:
+      status: needs_action
+    response_variable: courses
+  - variables:
+      deja: "{{ courses['todo.liste_dachats']['items'] | map(attribute='summary') | list }}"
+  - repeat:
+      for_each: "{{ coches[liste]['items'] | map(attribute='summary') | unique | list }}"
+      sequence:
+        - if:
+            - condition: template
+              value_template: "{{ repeat.item not in deja }}"
+          then:
+            - action: todo.add_item
+              target:
+                entity_id: todo.liste_dachats
+              data:
+                item: "{{ repeat.item }}"
+  - action: todo.remove_item
+    target:
+      entity_id: "{{ liste }}"
+    data:
+      item: "{{ coches[liste]['items'] | map(attribute='uid') | list }}"
+mode: queued
+max: 10
+max_exceeded: silent

@@ -1,0 +1,190 @@
+# Vue « Courses » d'un tableau de bord (type sections). À coller dans l'éditeur brut du tableau, dans la liste `views:`.
+# Cartes natives uniquement. Entités utilisées : sensor.leclerc_courses, les listes todo.leclerc_a_racheter,
+# todo.leclerc_promos, todo.leclerc_recettes, todo.leclerc_besoins, la liste de courses (ici todo.liste_dachats :
+# mettre l'identifiant de la sienne) et les scripts « Courses - … ».
+# Le lien « Ajouter ou modifier une recette » pointe vers l'écran de l'add-on : /<identifiant de l'add-on>
+# (/local_caddie pour un add-on local ; l'adresse exacte se lit en ouvrant « Caddie » dans le menu latéral).
+- title: Courses
+  path: courses
+  icon: mdi:cart-outline
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    cards:
+    - type: heading
+      heading: Ma liste
+      heading_style: title
+      icon: mdi:format-list-checks
+    - type: markdown
+      content: >-
+        {% set e = states('sensor.leclerc_courses') %}
+        {% set maj = state_attr('sensor.leclerc_courses', 'maj') %}
+        {% set total = state_attr('sensor.leclerc_courses', 'panier_total') %}
+        {% if e == 'session_expiree' %}⚠️ **Session Leclerc expirée** : se reconnecter dans le navigateur de la stack
+        mcp-leclerc-drive (port 3011 de sa machine), puis appuyer sur « Actualiser ». Les relevés automatiques sont en pause d'ici là.
+
+        {% elif e == 'captcha' %}⚠️ **Le site Leclerc demande un captcha** : ouvrir le navigateur de la stack
+        mcp-leclerc-drive (port 3011 de sa machine) et le résoudre. Tout repart seul dans les deux minutes qui suivent.
+
+        {% elif e == 'bloque' %}⚠️ **Bloqué par le site Leclerc** (contrôle anti-robot) : ouvrir le navigateur de la stack
+        mcp-leclerc-drive (port 3011 de sa machine), passer le contrôle, puis appuyer sur « Actualiser ». Les relevés automatiques
+        sont en pause d'ici là.
+
+        {% elif e == 'erreur' %}⚠️ **Service courses en erreur** : {{ state_attr('sensor.leclerc_courses', 'message') }}
+
+        {% elif e not in ['ok', 'demarrage'] %}⚠️ Pas encore de nouvelles de l'add-on Caddie.
+
+        {% endif %}
+        {% if maj and e == 'ok' %}Disponibilité et prix relevés le **{{ (maj | as_datetime | as_local).strftime('%d/%m à %H:%M') }}**.
+        {% elif e in ['session_expiree', 'captcha', 'bloque', 'erreur'] %}Les listes reposent sur le dernier relevé réussi : disponibilité et prix peuvent avoir changé.{% endif %}
+        {% if total is number %} Panier Drive : **{{ '%.2f' | format(total) | replace('.', ',') }} €**
+        ({{ state_attr('sensor.leclerc_courses', 'panier_articles') }} article(s)).{% endif %}
+      grid_options:
+        columns: full
+    - type: markdown
+      # Contenu du panier du Drive au dernier relevé (attributs panier_lignes / panier_lu, add-on Caddie 0.3.6), replié.
+      content: >-
+        {% set lignes = state_attr('sensor.leclerc_courses', 'panier_lignes') %}
+        {% set lu = state_attr('sensor.leclerc_courses', 'panier_lu') %}
+        {% if lignes %}<details><summary><b>Voir le contenu du panier Drive</b> ({{ lignes | count }} produit{{ 's' if lignes | count > 1 }}{% if lu %}, relevé le {{ (lu | as_datetime | as_local).strftime('%d/%m à %H:%M') }}{% endif %})</summary>
+        <ul>{% for l in lignes %}<li>{{ l.q }} × {{ l.l | e }}{% if l.t is number %} · {{ '%.2f' | format(l.t) | replace('.', ',') }} €{% endif %}</li>{% endfor %}</ul>
+        Ce que tu ajoutes depuis le site ou l'appli E.Leclerc apparaît ici après « Actualiser ».
+        </details>{% elif lignes is not none %}Le panier du Drive est vide. Ce que tu ajoutes depuis le site ou l'appli E.Leclerc apparaît ici après « Actualiser ».{% endif %}
+      grid_options:
+        columns: full
+    - type: tile
+      entity: script.courses_actualiser
+      name: Actualiser
+      icon: mdi:cart-check
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: script.turn_on
+        target:
+          entity_id: script.courses_actualiser
+    - type: tile
+      entity: script.courses_remplir_le_panier_leclerc
+      name: Remplir le panier
+      icon: mdi:cart-arrow-down
+      color: blue
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: script.turn_on
+        target:
+          entity_id: script.courses_remplir_le_panier_leclerc
+        confirmation:
+          text: Envoyer « Ma liste » dans le panier E.Leclerc Drive ?
+    - type: todo-list
+      entity: todo.liste_dachats
+      grid_options:
+        columns: full
+    # Placé sous la liste et en rouge, loin des deux boutons du haut : il efface tout, y compris ce qui a été mis
+    # à la main dans le panier sur le site.
+    - type: tile
+      entity: script.courses_reset
+      name: Reset (vider la liste et le panier)
+      icon: mdi:cart-remove
+      color: red
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: script.turn_on
+        target:
+          entity_id: script.courses_reset
+        confirmation:
+          text: Vider « Ma liste » et tout le panier E.Leclerc Drive ?
+      grid_options:
+        columns: full
+  # Contenu du panier du Drive : une ligne par produit, tenue par l'automatisation « Courses - Dans le
+  # panier ». Cocher une ligne retire ce produit du panier (add-on Caddie 0.3.7), sans toucher au reste. La section
+  # ne s'affiche que si le panier contient quelque chose.
+  - type: grid
+    visibility:
+    - condition: numeric_state
+      entity: todo.leclerc_panier
+      above: 0
+    cards:
+    - type: heading
+      heading: Dans le panier
+      heading_style: title
+      icon: mdi:cart-outline
+    - type: markdown
+      content: >-
+        Ce qui se trouve dans le panier du Drive. **Cocher un produit le retire du panier** (une vingtaine de
+        secondes) ; le reste n'est pas touché. Pour tout vider : « Reset ».
+      grid_options:
+        columns: full
+    - type: todo-list
+      entity: todo.leclerc_panier
+      hide_create: true
+      hide_completed: true
+      grid_options:
+        columns: full
+  # Familles de fond de maison arrivées à échéance : la question « tu n'as pas besoin de… ? ». Cocher ajoute le
+  # produit à « Ma liste ». La section disparaît quand il n'y a rien à demander.
+  - type: grid
+    visibility:
+    - condition: numeric_state
+      entity: todo.leclerc_besoins
+      above: 0
+    cards:
+    - type: heading
+      heading: Besoin de… ?
+      heading_style: title
+      icon: mdi:help-circle-outline
+    - type: todo-list
+      entity: todo.leclerc_besoins
+      hide_create: true
+      hide_completed: true
+      grid_options:
+        columns: full
+  - type: grid
+    cards:
+    - type: heading
+      heading: Recettes
+      heading_style: title
+      icon: mdi:chef-hat
+    - type: markdown
+      content: >-
+        Cocher un plat met ses ingrédients dans « Ma liste » ; le plat reste coché (« ✅ Dans Ma liste »). **Rien ne
+        part au panier du Drive avant « Remplir le panier »**, qui décoche ensuite les plats. Ceux de la réserve
+        arrivent déjà cochés dans « Ma liste » et ne sont pas envoyés : décocher ce qui manque. Plat coché par
+        erreur : le décocher, puis retirer ses ingrédients de « Ma liste ». « (à choisir) » : jamais acheté au
+        Drive, à prendre sur le site.
+
+
+        [Ajouter ou modifier une recette](/local_caddie) (écran « Caddie », aussi dans le menu latéral).
+      grid_options:
+        columns: full
+    - type: todo-list
+      entity: todo.leclerc_recettes
+      hide_create: true
+      hide_completed: false
+      grid_options:
+        columns: full
+  - type: grid
+    cards:
+    - type: heading
+      heading: À racheter
+      heading_style: title
+      icon: mdi:calendar-sync
+    - type: todo-list
+      entity: todo.leclerc_a_racheter
+      hide_create: true
+      hide_completed: true
+      grid_options:
+        columns: full
+  - type: grid
+    cards:
+    - type: heading
+      heading: Promos sur mes habituels
+      heading_style: title
+      icon: mdi:tag-outline
+    - type: todo-list
+      entity: todo.leclerc_promos
+      hide_create: true
+      hide_completed: true
+      grid_options:
+        columns: full

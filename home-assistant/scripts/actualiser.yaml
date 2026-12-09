@@ -1,0 +1,21 @@
+# Script à créer dans Home Assistant : Paramètres > Automatisations > Scripts > Créer > ⋮ > Modifier en YAML,
+# tout remplacer par ce fichier, enregistrer. Garder l'alias : l'identifiant du script en dépend.
+alias: Courses - Actualiser
+description: Relit la disponibilité, les prix et les promotions E.Leclerc Drive et met à jour les listes de la page Courses.
+icon: mdi:cart-check
+sequence:
+  - action: rest_command.leclerc_actualiser
+    response_variable: reponse
+    continue_on_error: true
+  - if:
+      - condition: template
+        value_template: "{{ reponse is not defined or reponse.status != 202 }}"
+    then:
+      - action: notify.mobile_app_mon_telephone
+        data:
+          title: Courses Leclerc
+          message: >-
+            L'add-on Caddie n'a pas pris la demande
+            ({{ 'pas de réponse' if reponse is not defined else 'HTTP ' ~ reponse.status }}).
+            Vérifier que l'add-on Caddie est démarré.
+mode: single

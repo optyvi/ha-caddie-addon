@@ -1,0 +1,88 @@
+# Script à créer dans Home Assistant : Paramètres > Automatisations > Scripts > Créer > ⋮ > Modifier en YAML,
+# tout remplacer par ce fichier, enregistrer. Garder l'alias : l'identifiant du script en dépend.
+alias: Courses - Ajouter une recette
+description: Ajoute à la liste de courses les ingrédients d'une recette du carnet (produits déjà achetés chez E.Leclerc).
+icon: mdi:chef-hat
+fields:
+  recette:
+    name: Recette
+    description: Nom du plat, tel qu'il apparaît dans « Recettes » sur la page Courses.
+    required: true
+    example: Couscous
+    selector:
+      text:
+sequence:
+  - variables:
+      fiche: >-
+        {%- set ns = namespace(f=none) -%}
+        {%- for r in state_attr('sensor.leclerc_courses', 'recettes') | default([], true) -%}
+          {%- if r.s | lower | trim == recette | default('', true) | string | lower | trim -%}{%- set ns.f = r -%}{%- endif -%}
+        {%- endfor -%}
+        {{ ns.f }}
+  - if:
+      - condition: template
+        value_template: "{{ fiche is not mapping }}"
+    then:
+      - action: notify.mobile_app_mon_telephone
+        data:
+          title: Courses Leclerc
+          message: "La recette « {{ recette | default('', true) }} » n'est pas dans le carnet."
+      - stop: Recette inconnue
+  - action: todo.get_items
+    target:
+      entity_id: todo.liste_dachats
+    data:
+      status:
+        - needs_action
+        - completed
+    response_variable: courses
+  - variables:
+      a_acheter: >-
+        {{ courses['todo.liste_dachats']['items'] | selectattr('status', 'eq', 'needs_action')
+           | map(attribute='summary') | list }}
+      coches: >-
+        {{ courses['todo.liste_dachats']['items'] | selectattr('status', 'eq', 'completed')
+           | map(attribute='summary') | list }}
+  - repeat:
+      for_each: "{{ fiche.a | default([], true) }}"
+      sequence:
+        - if:
+            - condition: template
+              value_template: "{{ repeat.item not in a_acheter and repeat.item in coches }}"
+          then:
+            - action: todo.update_item
+              target:
+                entity_id: todo.liste_dachats
+              data:
+                item: "{{ repeat.item }}"
+                status: needs_action
+          else:
+            - if:
+                - condition: template
+                  value_template: "{{ repeat.item not in a_acheter }}"
+              then:
+                - action: todo.add_item
+                  target:
+                    entity_id: todo.liste_dachats
+                  data:
+                    item: "{{ repeat.item }}"
+  - repeat:
+      for_each: "{{ fiche.p | default([], true) }}"
+      sequence:
+        - if:
+            - condition: template
+              value_template: "{{ repeat.item not in a_acheter and repeat.item not in coches }}"
+          then:
+            - action: todo.add_item
+              target:
+                entity_id: todo.liste_dachats
+              data:
+                item: "{{ repeat.item }}"
+            - action: todo.update_item
+              target:
+                entity_id: todo.liste_dachats
+              data:
+                item: "{{ repeat.item }}"
+                status: completed
+mode: queued
+max: 10

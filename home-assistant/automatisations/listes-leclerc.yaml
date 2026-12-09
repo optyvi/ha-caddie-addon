@@ -1,0 +1,135 @@
+# Automatisation à créer dans Home Assistant : Paramètres > Automatisations > Créer > ⋮ > Modifier en YAML,
+# tout remplacer par ce fichier, enregistrer.
+alias: Courses - Listes Leclerc
+description: >-
+  Recopie dans les listes todo.leclerc_a_racheter, todo.leclerc_promos, todo.leclerc_besoins et todo.leclerc_recettes
+  ce que l'add-on Caddie vient d'envoyer (attributs a_racheter, promos, besoins et recettes de
+  sensor.leclerc_courses). Chaque liste est vidée puis remplie ; un article déjà présent dans la liste de courses
+  (todo.liste_dachats) n'est pas reproposé, sauf dans « Recettes » où les lignes sont des plats et restent toujours
+  là : cette liste-là n'est pas vidée mais mise à jour, pour qu'un plat coché le reste. Le texte de l'article est le libellé exact du produit : c'est lui qui permet au service de retrouver le produit
+  au moment de remplir le panier, ne pas le reformuler.
+triggers:
+  - trigger: state
+    entity_id: sensor.leclerc_courses
+    attribute: listes_maj
+conditions:
+  - condition: template
+    value_template: "{{ state_attr('sensor.leclerc_courses', 'listes_maj') not in (none, '', 'None') }}"
+  # Au rechargement des templates, sensor.leclerc_courses passe par « indisponible » puis revient (état restauré),
+  # ce qui fait repartir l'automatisation (listes réécrites, notification « Courses Leclerc » à chaque rechargement).
+  # On ignore ces transitions ; un lancement manuel (pas de trigger) reste possible.
+  - condition: template
+    value_template: >-
+      {{ trigger is not defined or trigger.from_state is none
+         or (trigger.from_state.state not in ['unavailable', 'unknown'] and trigger.to_state.state not in ['unavailable', 'unknown']) }}
+actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.liste_dachats
+    data:
+      status: needs_action
+    response_variable: courses
+  - variables:
+      deja: "{{ courses['todo.liste_dachats']['items'] | map(attribute='summary') | list }}"
+  - repeat:
+      for_each:
+        - liste: todo.leclerc_a_racheter
+          attribut: a_racheter
+          sauf_deja: true
+        - liste: todo.leclerc_promos
+          attribut: promos
+          sauf_deja: true
+        - liste: todo.leclerc_besoins
+          attribut: besoins
+          sauf_deja: true
+        - liste: todo.leclerc_recettes
+          attribut: recettes
+          sauf_deja: false
+      sequence:
+        - variables:
+            liste: "{{ repeat.item.liste }}"
+            sauf_deja: "{{ repeat.item.sauf_deja }}"
+            articles: "{{ state_attr('sensor.leclerc_courses', repeat.item.attribut) | default([], true) }}"
+        - action: todo.get_items
+          target:
+            entity_id: "{{ liste }}"
+          data:
+            status:
+              - needs_action
+              - completed
+          response_variable: actuels
+        - if:
+            - condition: template
+              value_template: "{{ liste == 'todo.leclerc_recettes' }}"
+          then:
+            # Recettes : on ne vide plus la liste, pour qu'un plat coché (pris, en attente de « Remplir le
+            # panier ») le reste. On retire les plats sortis du carnet, on ajoute les nouveaux, et on met à jour la
+            # description des autres en gardant la marque « ✅ Dans Ma liste » des plats cochés.
+            - variables:
+                marque: "✅ Dans Ma liste · "
+                a_retirer: >-
+                  {{ actuels[liste]['items'] | rejectattr('summary', 'in', articles | map(attribute='s') | list)
+                     | map(attribute='uid') | list }}
+            - if:
+                - condition: template
+                  value_template: "{{ a_retirer | count > 0 }}"
+              then:
+                - action: todo.remove_item
+                  target:
+                    entity_id: "{{ liste }}"
+                  data:
+                    item: "{{ a_retirer }}"
+            - repeat:
+                for_each: "{{ articles }}"
+                sequence:
+                  - variables:
+                      existant: "{{ actuels[liste]['items'] | selectattr('summary', 'eq', repeat.item.s) | list | first | default(none) }}"
+                      voulue: >-
+                        {{ (marque if existant is mapping and existant.status == 'completed'
+                            and (existant.get('description') or '').startswith(marque) else '') ~ repeat.item.d }}
+                  - choose:
+                      - conditions:
+                          - condition: template
+                            value_template: "{{ existant is not mapping }}"
+                        sequence:
+                          - action: todo.add_item
+                            target:
+                              entity_id: "{{ liste }}"
+                            data:
+                              item: "{{ repeat.item.s }}"
+                              description: "{{ repeat.item.d }}"
+                      - conditions:
+                          - condition: template
+                            value_template: "{{ (existant.get('description') or '') != voulue }}"
+                        sequence:
+                          - action: todo.update_item
+                            target:
+                              entity_id: "{{ liste }}"
+                            data:
+                              item: "{{ existant.uid }}"
+                              description: "{{ voulue }}"
+                            continue_on_error: true
+          else:
+            - if:
+                - condition: template
+                  value_template: "{{ actuels[liste]['items'] | count > 0 }}"
+              then:
+                - action: todo.remove_item
+                  target:
+                    entity_id: "{{ liste }}"
+                  data:
+                    item: "{{ actuels[liste]['items'] | map(attribute='uid') | list }}"
+            - repeat:
+                for_each: "{{ articles }}"
+                sequence:
+                  - if:
+                      - condition: template
+                        value_template: "{{ not sauf_deja or repeat.item.s not in deja }}"
+                    then:
+                      - action: todo.add_item
+                        target:
+                          entity_id: "{{ liste }}"
+                        data:
+                          item: "{{ repeat.item.s }}"
+                          description: "{{ repeat.item.d }}"
+mode: restart

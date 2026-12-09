@@ -1,0 +1,5 @@
+# Jamais de données personnelles ni de secrets dans ce dépôt : ils vivent dans /data de l'add-on.
+donnees/
+*.bak
+.env
+.DS_Store

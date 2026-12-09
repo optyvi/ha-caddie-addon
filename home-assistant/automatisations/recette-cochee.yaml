@@ -1,0 +1,74 @@
+# Automatisation à créer dans Home Assistant : Paramètres > Automatisations > Créer > ⋮ > Modifier en YAML,
+# tout remplacer par ce fichier, enregistrer.
+alias: Courses - Recette cochée
+description: >-
+  Quand on coche un plat dans « Recettes » (todo.leclerc_recettes, page Courses), lance le script « Courses - Ajouter
+  une recette » qui met ses ingrédients dans la liste de courses. Rien ne part au panier du Drive : c'est le
+  bouton « Remplir le panier » qui envoie la liste. Le plat reste coché, et sa
+  description commence par « ✅ Dans Ma liste » : c'est cette marque qui dit qu'il a déjà été traité, on ne le
+  rajoute donc pas quand un autre plat est coché ou quand les listes sont rafraîchies. « Remplir le panier » et
+  « Reset » décochent les plats. Décocher un plat à la main retire seulement la marque : ses ingrédients restent
+  dans la liste de courses, à retirer à la main si on a changé d'avis.
+triggers:
+  - trigger: state
+    entity_id: todo.leclerc_recettes
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.to_state is not none
+         and trigger.to_state.state | is_number and trigger.from_state.state != trigger.to_state.state }}
+actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.leclerc_recettes
+    data:
+      status:
+        - needs_action
+        - completed
+    response_variable: plats
+  - variables:
+      marque: "✅ Dans Ma liste · "
+      # Plats cochés pas encore traités
+      nouveaux: >-
+        {%- set ns = namespace(l=[]) -%}
+        {%- for p in plats['todo.leclerc_recettes']['items'] -%}
+          {%- if p.status == 'completed' and not (p.get('description') or '').startswith(marque) -%}
+            {%- set ns.l = ns.l + [{'uid': p.uid, 's': p.summary, 'd': p.get('description') or ''}] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {{ ns.l }}
+      # Plats décochés à la main : la marque n'a plus lieu d'être
+      decoches: >-
+        {%- set ns = namespace(l=[]) -%}
+        {%- for p in plats['todo.leclerc_recettes']['items'] -%}
+          {%- if p.status == 'needs_action' and (p.get('description') or '').startswith(marque) -%}
+            {%- set ns.l = ns.l + [{'uid': p.uid, 'd': (p.get('description') or '')[marque | length:]}] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {{ ns.l }}
+  - repeat:
+      for_each: "{{ nouveaux }}"
+      sequence:
+        - action: script.courses_ajouter_une_recette
+          data:
+            recette: "{{ repeat.item.s }}"
+        - action: todo.update_item
+          target:
+            entity_id: todo.leclerc_recettes
+          data:
+            item: "{{ repeat.item.uid }}"
+            description: "{{ marque ~ repeat.item.d }}"
+          continue_on_error: true
+  - repeat:
+      for_each: "{{ decoches }}"
+      sequence:
+        - action: todo.update_item
+          target:
+            entity_id: todo.leclerc_recettes
+          data:
+            item: "{{ repeat.item.uid }}"
+            description: "{{ repeat.item.d }}"
+          continue_on_error: true
+mode: queued
+max: 10
+max_exceeded: silent

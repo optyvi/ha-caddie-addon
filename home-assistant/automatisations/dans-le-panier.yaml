@@ -1,0 +1,148 @@
+# Automatisation à créer dans Home Assistant : Paramètres > Automatisations > Créer > ⋮ > Modifier en YAML,
+# tout remplacer par ce fichier, enregistrer. Demande une liste locale « Leclerc panier » (todo.leclerc_panier) et
+# la commande rest_command.leclerc_retirer_du_panier (rest_command.yaml).
+alias: Courses - Dans le panier
+description: >-
+  Tient la liste « Dans le panier » (todo.leclerc_panier, page Courses) : une ligne par produit du panier du Drive,
+  d'après le dernier relevé de l'add-on Caddie (attributs panier_lignes / panier_lu de sensor.leclerc_courses).
+  Cocher une ligne retire ce produit du panier : son libellé est envoyé à l'add-on (rest_command.leclerc_retirer_du_panier,
+  Caddie 0.3.7), qui le retire, relit le panier et le renvoie ; la ligne disparaît alors de la liste. Si le produit
+  est toujours au panier après deux minutes (site injoignable, captcha, déconnexion), la ligne est décochée et une
+  notification le dit. Le reste du panier n'est jamais touché. Mode file d'attente : un relevé qui arrive pendant un
+  retrait est traité ensuite, et deux lignes cochées coup sur coup sont retirées l'une après l'autre.
+triggers:
+  - trigger: state
+    entity_id: sensor.leclerc_courses
+    attribute: panier_lu
+    id: releve
+  - trigger: state
+    entity_id: todo.leclerc_panier
+    id: coche
+conditions:
+  # Relevé : toujours. Liste : seulement quand le nombre de lignes non cochées baisse (une ligne vient d'être cochée,
+  # ou cette automatisation vient d'en retirer une : dans ce cas il n'y a rien de coché et on s'arrête plus bas).
+  - condition: template
+    value_template: >-
+      {{ trigger.id | default('releve') != 'coche'
+         or (trigger.from_state is not none and trigger.to_state is not none
+             and trigger.from_state.state | is_number and trigger.to_state.state | is_number
+             and trigger.to_state.state | int < trigger.from_state.state | int) }}
+actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.leclerc_panier
+    data:
+      status: completed
+    response_variable: faits
+  - variables:
+      coche: "{{ trigger.id | default('releve') == 'coche' }}"
+      a_retirer: >-
+        {{ faits['todo.leclerc_panier']['items'] | map(attribute='summary') | list
+           if trigger.id | default('releve') == 'coche' else [] }}
+  - condition: template
+    value_template: "{{ not coche or a_retirer | count > 0 }}"
+  - if:
+      - condition: template
+        value_template: "{{ coche }}"
+    then:
+      - action: rest_command.leclerc_retirer_du_panier
+        data:
+          produits: "{{ a_retirer }}"
+        response_variable: reponse
+        continue_on_error: true
+      - if:
+          - condition: template
+            value_template: "{{ reponse is defined and reponse.status == 202 }}"
+        then:
+          # L'add-on retire, relit le panier et le renvoie : quelques secondes, plus s'il était occupé
+          - wait_for_trigger:
+              - trigger: state
+                entity_id: sensor.leclerc_courses
+                attribute: panier_lu
+            timeout: "00:02:00"
+            continue_on_timeout: true
+  # Mise à jour de la liste d'après le dernier relevé du panier
+  - action: todo.get_items
+    target:
+      entity_id: todo.leclerc_panier
+    data:
+      status:
+        - needs_action
+        - completed
+    response_variable: actuels
+  - variables:
+      lignes: "{{ state_attr('sensor.leclerc_courses', 'panier_lignes') | default([], true) }}"
+      # Seule en course (rien en file d'attente) : on peut décocher une ligne cochée restée au panier sans gêner un retrait à venir
+      seule: "{{ state_attr(this.entity_id, 'current') | int(1) <= 1 }}"
+      a_supprimer: >-
+        {{ actuels['todo.leclerc_panier']['items']
+           | rejectattr('summary', 'in', state_attr('sensor.leclerc_courses', 'panier_lignes') | default([], true) | map(attribute='l') | list)
+           | map(attribute='uid') | list }}
+      restes: >-
+        {{ a_retirer | select('in', state_attr('sensor.leclerc_courses', 'panier_lignes') | default([], true) | map(attribute='l') | list) | list }}
+  - if:
+      - condition: template
+        value_template: "{{ a_supprimer | count > 0 }}"
+    then:
+      - action: todo.remove_item
+        target:
+          entity_id: todo.leclerc_panier
+        data:
+          item: "{{ a_supprimer }}"
+  - repeat:
+      for_each: "{{ lignes }}"
+      sequence:
+        - variables:
+            existant: "{{ actuels['todo.leclerc_panier']['items'] | selectattr('summary', 'eq', repeat.item.l) | list | first | default(none) }}"
+            detail: >-
+              Quantité : {{ repeat.item.q }}{% if repeat.item.t is number %} · {{ '%.2f' | format(repeat.item.t) | replace('.', ',') }} €{% endif %} · cocher pour retirer du panier
+        - choose:
+            - conditions:
+                - condition: template
+                  value_template: "{{ existant is not mapping }}"
+              sequence:
+                - action: todo.add_item
+                  target:
+                    entity_id: todo.leclerc_panier
+                  data:
+                    item: "{{ repeat.item.l }}"
+                    description: "{{ detail }}"
+            # Cochée mais toujours au panier : le retrait n'a pas eu lieu, on la remet
+            - conditions:
+                - condition: template
+                  value_template: >-
+                    {{ existant.status == 'completed' and (repeat.item.l in a_retirer or (not coche and seule)) }}
+              sequence:
+                - action: todo.update_item
+                  target:
+                    entity_id: todo.leclerc_panier
+                  data:
+                    item: "{{ existant.uid }}"
+                    status: needs_action
+                    description: "{{ detail }}"
+                  continue_on_error: true
+            - conditions:
+                - condition: template
+                  value_template: "{{ (existant.get('description') or '') != detail }}"
+              sequence:
+                - action: todo.update_item
+                  target:
+                    entity_id: todo.leclerc_panier
+                  data:
+                    item: "{{ existant.uid }}"
+                    description: "{{ detail }}"
+                  continue_on_error: true
+  - if:
+      - condition: template
+        value_template: "{{ restes | count > 0 }}"
+    then:
+      - action: notify.mobile_app_mon_telephone
+        continue_on_error: true
+        data:
+          title: Courses Leclerc
+          message: >-
+            Pas réussi à retirer du panier : {{ restes | join(', ') }}. Vérifier l'état de Leclerc en haut de la page
+            Courses (connexion, captcha), puis recocher.
+mode: queued
+max: 10
+max_exceeded: silent

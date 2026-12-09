@@ -1,0 +1,43 @@
+# Capteur qui reçoit l'état de l'add-on Caddie. À ajouter dans la section `template:` de la configuration
+# (configuration.yaml, ou le fichier inclus par `template: !include …`), puis recharger « Entités de modèle ».
+#
+# L'add-on envoie tout son état par un webhook : listes « à racheter », promotions, recettes, besoins, bilan du
+# dernier remplissage du panier. Choisir un identifiant de webhook long et imprévisible, le mettre dans secrets.yaml
+# (leclerc_courses_webhook: …) et le recopier dans le réglage `webhook_id` de l'add-on. Qui connaît cet identifiant
+# peut seulement remplacer le contenu des listes : le webhook est de plus limité au réseau local.
+#   état        ok / captcha (un captcha à résoudre dans le navigateur de la stack) / session_expiree (s'y reconnecter)
+#               / bloque (contrôle anti-robot) / erreur
+#   a_racheter  produits réguliers arrivés à échéance : [{s: article, d: explication}]
+#   promos      produits habituels en promotion, même forme
+#   recettes    carnet de recettes : [{s: plat, d: explication, a: articles à acheter, p: articles de la réserve}]
+#   besoins     familles de fond de maison arrivées à échéance, même forme que a_racheter
+#   panier_lignes contenu du panier du Drive au dernier relevé : [{l: libellé, q: quantité, t: total de la ligne}]
+#   remplissage bilan du dernier « Remplir le panier » (ajoutes, choisis, limites, non_trouves, echecs)
+- triggers:
+    - trigger: webhook
+      webhook_id: !secret leclerc_courses_webhook
+      allowed_methods:
+        - POST
+      local_only: true
+  sensor:
+    - name: Leclerc courses
+      unique_id: leclerc_courses
+      icon: mdi:cart-outline
+      state: "{{ trigger.json.etat | default('inconnu', true) }}"
+      attributes:
+        message: "{{ trigger.json.message | default('', true) }}"
+        maj: "{{ trigger.json.maj }}"
+        listes_maj: "{{ trigger.json.listes_maj }}"
+        a_racheter: "{{ trigger.json.a_racheter | default([], true) }}"
+        promos: "{{ trigger.json.promos | default([], true) }}"
+        recettes: "{{ trigger.json.recettes | default([], true) }}"
+        besoins: "{{ trigger.json.besoins | default([], true) }}"
+        commandes: "{{ trigger.json.commandes | default(0, true) }}"
+        reguliers: "{{ trigger.json.reguliers | default(0, true) }}"
+        rythme: "{{ trigger.json.rythme }}"
+        panier_total: "{{ trigger.json.panier_total }}"
+        panier_articles: "{{ trigger.json.panier_articles }}"
+        panier_lignes: "{{ trigger.json.panier_lignes | default([], true) }}"
+        panier_lu: "{{ trigger.json.panier_lu }}"
+        remplissage: "{{ trigger.json.remplissage }}"
+        remplissage_date: "{{ trigger.json.remplissage.date if trigger.json.remplissage else none }}"

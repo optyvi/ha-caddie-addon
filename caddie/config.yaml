@@ -1,0 +1,35 @@
+# Add-on Home Assistant « Caddie » : courses E.Leclerc Drive (recettes, besoins, « À racheter », remplissage du panier).
+# Il s'appuie sur le serveur MCP de la stack mcp-leclerc-drive, à installer à part (voir README du dépôt).
+name: Caddie
+version: "0.11.2"
+slug: caddie
+description: Courses E.Leclerc Drive depuis Home Assistant - menus de la semaine, recettes, réserves de la maison, besoins, produits à racheter, remplissage du panier
+url: https://github.com/optyvi/ha-caddie-addon
+arch:
+  - aarch64
+  - amd64
+init: false
+# L'écran du carnet apparaît dans le menu latéral de HA. Le port n'est pas publié sur le réseau : seuls Home Assistant
+# (rest_command) et l'accès intégré y arrivent.
+ingress: true
+ingress_port: 8588
+panel_icon: mdi:cart-outline
+panel_title: Caddie
+# Écran visible aussi des comptes non administrateurs : sans ça, Home Assistant le réserve aux administrateurs.
+panel_admin: false
+# Pour envoyer l'état à Home Assistant (webhook) par le Superviseur.
+homeassistant_api: true
+options:
+  mcp_url: http://mcp-leclerc-drive.local:8587/mcp
+  webhook_id: ""
+  heure_sync: "06:15"
+  heures_releve: "08:30,11:00,13:30,16:00,18:30"
+  importer_depuis: ""
+  victoriametrics_url: ""
+schema:
+  mcp_url: url
+  webhook_id: password
+  heure_sync: str
+  heures_releve: str
+  importer_depuis: str?
+  victoriametrics_url: str?

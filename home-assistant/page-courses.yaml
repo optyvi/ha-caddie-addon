@@ -1,0 +1,76 @@
+# Vue « Courses » d'un tableau de bord (type sections). À coller dans l'éditeur brut du tableau, dans la liste `views:`.
+# Cartes natives uniquement. Elle résume ce que Caddie a à proposer (état du Drive, produits à racheter, promos,
+# besoins, total du panier) et son bouton ouvre l'écran Caddie, où tout se choisit. Seule entité utilisée :
+# sensor.leclerc_courses (capteur.yaml).
+# Le bouton pointe vers l'écran de l'add-on : /<identifiant de l'add-on> (/local_caddie pour un add-on local ;
+# l'adresse exacte se lit en ouvrant « Caddie » dans le menu latéral).
+# L'ancienne page, faite de listes à cocher, est gardée dans page-courses-listes.yaml.
+- title: Courses
+  path: courses
+  icon: mdi:cart-outline
+  subview: true
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    cards:
+    - type: heading
+      heading: Courses
+      heading_style: title
+      icon: mdi:cart-outline
+    - type: markdown
+      content: >-
+        {% set e = states('sensor.leclerc_courses') %}
+        {% set maj = state_attr('sensor.leclerc_courses', 'maj') %}
+        {% set total = state_attr('sensor.leclerc_courses', 'panier_total') %}
+        {% set lu = state_attr('sensor.leclerc_courses', 'panier_lu') %}
+        {% set nb = state_attr('sensor.leclerc_courses', 'panier_articles') %}
+        {% if e == 'session_expiree' %}⚠️ **Session Leclerc expirée** : se reconnecter dans le navigateur de la stack
+        mcp-leclerc-drive, puis « Actualiser » dans Caddie. Les relevés automatiques sont en pause d'ici là.
+
+        {% elif e == 'captcha' %}⚠️ **Le site Leclerc demande un captcha** : ouvrir le navigateur de la stack
+        mcp-leclerc-drive et le résoudre. Tout repart seul dans les deux minutes qui suivent.
+
+        {% elif e == 'bloque' %}⚠️ **Bloqué par le site Leclerc** (contrôle anti-robot) : ouvrir le navigateur de la stack
+        mcp-leclerc-drive, passer le contrôle, puis « Actualiser » dans Caddie. Les relevés automatiques
+        sont en pause d'ici là.
+
+        {% elif e == 'erreur' %}⚠️ **Service courses en erreur** : {{ state_attr('sensor.leclerc_courses', 'message') }}
+
+        {% elif e not in ['ok', 'demarrage'] %}⚠️ Pas encore de nouvelles de Caddie.
+
+        {% endif %}
+        **{{ state_attr('sensor.leclerc_courses', 'a_racheter') | default([], true) | count }}** produits à racheter ·
+        **{{ state_attr('sensor.leclerc_courses', 'promos') | default([], true) | count }}** promos sur tes habituels ·
+        **{{ state_attr('sensor.leclerc_courses', 'besoins') | default([], true) | count }}** besoins à échéance.
+
+
+        {% if total is number and nb %}Panier du Drive : **{{ '%.2f' | format(total) | replace('.', ',') }} €**
+        ({{ nb }} article{{ 's' if nb > 1 }}{% if lu %}, relevé le {{ (lu | as_datetime | as_local).strftime('%d/%m à %H:%M') }}{% endif %}).
+        {% elif total is number %}Le panier du Drive est vide{% if lu %} (relevé le {{ (lu | as_datetime | as_local).strftime('%d/%m à %H:%M') }}){% endif %}.
+        {% endif %}
+        {% if maj and e == 'ok' %}Prix et disponibilités relevés le {{ (maj | as_datetime | as_local).strftime('%d/%m à %H:%M') }}.
+        {% elif e in ['session_expiree', 'captcha', 'bloque', 'erreur'] %}Ces chiffres datent du dernier relevé réussi.{% endif %}
+      grid_options:
+        columns: full
+    - type: tile
+      entity: sensor.leclerc_courses
+      name: Faire mes courses
+      icon: mdi:cart-arrow-right
+      color: blue
+      hide_state: true
+      tap_action:
+        action: navigate
+        navigation_path: /local_caddie
+      icon_tap_action:
+        action: navigate
+        navigation_path: /local_caddie
+      grid_options:
+        columns: full
+    - type: markdown
+      content: >-
+        Tout se choisit dans **Caddie** : les produits avec leur photo (à racheter, promos, besoins), les plats de la
+        semaine, puis ta sélection à vérifier avant de l'envoyer au panier du Drive. Le créneau et le paiement se font
+        toujours sur le site ou l'appli E.Leclerc. Caddie est aussi dans le menu latéral.
+      grid_options:
+        columns: full

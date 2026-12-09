@@ -1,0 +1,67 @@
+# Automatisation à créer dans Home Assistant : Paramètres > Automatisations > Créer > ⋮ > Modifier en YAML,
+# tout remplacer par ce fichier, enregistrer.
+# À adapter : notify.mobile_app_mon_telephone, et ADRESSE-DE-LA-STACK (la machine qui porte la stack
+# mcp-leclerc-drive ; le port 3011 est celui de l'interface de son navigateur).
+alias: Courses - Leclerc a besoin de toi
+description: >-
+  Le site E.Leclerc Drive attend parfois quelque chose que personne ne peut faire à ta place : résoudre un captcha,
+  ou te reconnecter à ton compte. L'add-on Caddie le signale par l'état de sensor.leclerc_courses (captcha,
+  session_expiree, bloque) et arrête ses relevés. Cette automatisation envoie alors une notification qui ouvre le
+  navigateur de la stack mcp-leclerc-drive, et la retire dès que l'état revient à « ok ».
+  Après un captcha, l'add-on repart seul dans les deux minutes ; après une reconnexion ou un blocage, appuyer sur
+  « Actualiser » dans la page Courses.
+triggers:
+  - trigger: state
+    entity_id: sensor.leclerc_courses
+    to:
+      - captcha
+      - session_expiree
+      - bloque
+    id: demande
+  - trigger: state
+    entity_id: sensor.leclerc_courses
+    to: ok
+    id: regle
+conditions:
+  # Au rechargement des entités de modèle, le capteur passe par « indisponible » puis retrouve son état : sans cette
+  # condition, la notification repartirait à chaque rechargement tant que le site attend.
+  - condition: template
+    value_template: >-
+      {{ trigger.id == 'regle' or trigger.from_state is none
+         or trigger.from_state.state not in ['unavailable', 'unknown'] }}
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: demande
+        sequence:
+          - variables:
+              navigateur: https://ADRESSE-DE-LA-STACK:3011
+              texte: >-
+                {% if trigger.to_state.state == 'captcha' %}
+                Le site demande un captcha. Touche pour ouvrir le navigateur et le résoudre : les courses repartent
+                toutes seules ensuite.
+                {% elif trigger.to_state.state == 'session_expiree' %}
+                Tu n'es plus connecté à ton compte E.Leclerc Drive. Touche pour ouvrir le navigateur et te
+                reconnecter, puis appuie sur « Actualiser » dans la page Courses.
+                {% else %}
+                Le site refuse les demandes (contrôle anti-robot). Touche pour ouvrir le navigateur et recharger la
+                page du magasin, puis appuie sur « Actualiser » dans la page Courses.
+                {% endif %}
+          - action: notify.mobile_app_mon_telephone
+            data:
+              title: Courses Leclerc
+              message: "{{ texte | trim }}"
+              data:
+                # Une seule notification, remplacée si l'état change et retirée quand tout est rentré dans l'ordre.
+                tag: leclerc-intervention
+                # Ouvre le navigateur de la stack au toucher : « url » sur iPhone, « clickAction » sur Android.
+                url: "{{ navigateur }}"
+                clickAction: "{{ navigateur }}"
+    default:
+      - action: notify.mobile_app_mon_telephone
+        data:
+          message: clear_notification
+          data:
+            tag: leclerc-intervention
+mode: queued
