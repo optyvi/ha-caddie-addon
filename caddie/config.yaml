@@ -1,7 +1,7 @@
 # Add-on Home Assistant « Caddie » : courses E.Leclerc Drive (recettes, besoins, « À racheter », remplissage du panier).
 # Il s'appuie sur le serveur MCP de la stack mcp-leclerc-drive, à installer à part (voir README du dépôt).
 name: Caddie
-version: "0.11.2"
+version: "0.11.3"
 slug: caddie
 description: Courses E.Leclerc Drive depuis Home Assistant - menus de la semaine, recettes, réserves de la maison, besoins, produits à racheter, remplissage du panier
 url: https://github.com/optyvi/ha-caddie-addon

@@ -471,6 +471,13 @@ Installation pas à pas : README du dépôt.
 | `victoriametrics_url` | facultatif : adresse d'une base VictoriaMetrics (`http://<machine>:8428`) où écrire les prix à chaque relevé, pour en suivre l'évolution dans Grafana |
 | `importer_depuis` | au tout premier démarrage : adresse d'une autre installation du service dont reprendre l'historique et le carnet, `http://<machine>:8588`. À vider ensuite. |
 
+**En simple conteneur** (Home Assistant sans Superviseur, voir le `docker-compose.yml` du dépôt), les mêmes
+réglages sont des variables d'environnement : `MCP_URL`, `HEURE_SYNC`, `HEURES_RELEVE`, `VICTORIAMETRICS_URL`,
+`IMPORTER_DEPUIS`. `HA_WEBHOOK_URL` (l'adresse complète du webhook, `http://<home-assistant>:8123/api/webhook/<identifiant>`)
+remplace `webhook_id`. Le capteur du menu du jour, `sensor.caddie_menu`, que l'add-on écrit par le Superviseur,
+demande `HA_URL` (`http://<home-assistant>:8123`) et `HA_TOKEN` (un jeton d'accès de longue durée) ; sans eux, pas
+de capteur. Les données sont dans le dossier monté sur `/data`, et l'écran, sans mot de passe, sur le port 8588.
+
 ## Ce que fait le service
 
 | Quand | Quoi |

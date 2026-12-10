@@ -1,0 +1,36 @@
+# Caddie en simple conteneur, pour un Home Assistant sans Superviseur (Home Assistant Container ou Core) : là, pas
+# de boutique d'add-ons. À poser dans un dossier à lui, sur la machine qui porte déjà la stack mcp-leclerc-drive :
+#
+#   docker compose up -d                            démarrer
+#   docker compose pull && docker compose up -d     mettre à jour
+#
+# L'écran est sur http://<cette machine>:8588. Il n'a pas de mot de passe : le garder sur le réseau de la maison.
+# Mode d'emploi : README du dépôt, « Sans Superviseur ».
+services:
+  caddie:
+    image: ghcr.io/optyvi/caddie:latest
+    container_name: caddie
+    restart: unless-stopped
+    ports:
+      - "8588:8588"
+    environment:
+      # Le serveur MCP de la stack mcp-leclerc-drive. Sur la même machine, cette adresse convient telle quelle ;
+      # sinon : http://<machine de la stack>:8587/mcp
+      MCP_URL: http://host.docker.internal:8587/mcp
+      TZ: Europe/Paris
+      # Heures de la synchronisation complète et des relevés légers (ici, celles par défaut).
+      # HEURE_SYNC: "06:15"
+      # HEURES_RELEVE: "08:30,11:00,13:30,16:00,18:30"
+      # Facultatif, page « Courses » de Home Assistant (dossier home-assistant/ du dépôt) : l'adresse du webhook.
+      # HA_WEBHOOK_URL: http://<home-assistant>:8123/api/webhook/<identifiant du webhook>
+      # Facultatif, capteur « Menu de ce soir » (sensor.caddie_menu) : l'adresse de Home Assistant et un jeton
+      # d'accès de longue durée (profil de l'utilisateur > Sécurité). Ce jeton ouvre tout Home Assistant.
+      # HA_URL: http://<home-assistant>:8123
+      # HA_TOKEN: <jeton>
+      # Facultatif : écrire les prix dans une base VictoriaMetrics, pour les suivre dans Grafana.
+      # VICTORIAMETRICS_URL: http://<machine>:8428
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Historique des commandes, carnet de recettes, menus, réserves : à sauvegarder.
+      - ./donnees:/data

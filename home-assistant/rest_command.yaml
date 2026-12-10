@@ -3,7 +3,8 @@
 #
 # NOM-D-HOTE : le nom d'hôte interne de l'add-on, indiqué sur sa page dans Home Assistant (de la forme
 # xxxxxxxx-caddie pour une installation depuis ce dépôt, local-caddie pour un add-on local). Le port 8588 n'est pas
-# publié sur le réseau : seul Home Assistant y accède.
+# publié sur le réseau : seul Home Assistant y accède. Pour un Caddie en simple conteneur (sans Superviseur) : le nom
+# ou l'adresse de la machine qui le porte.
 
 # Envoie la liste de courses à l'add-on, qui ajoute chaque article au panier du Drive puis rend son bilan par le
 # capteur. Appelé par le script « Courses - Remplir le panier Leclerc » avec la variable articles (liste de textes).

@@ -1,5 +1,13 @@
 # Journal
 
+## 0.11.3
+
+- **Caddie sans Superviseur** (Home Assistant Container ou Core) : une image toute prête, `ghcr.io/optyvi/caddie`,
+  et un `docker-compose.yml` d'exemple à la racine du dépôt. Mise à jour par `docker compose pull`. Mode d'emploi
+  dans le README, « Sans Superviseur ».
+- En simple conteneur, le capteur « Menu de ce soir » (`sensor.caddie_menu`) s'écrit par l'adresse de Home
+  Assistant et un jeton : variables `HA_URL` et `HA_TOKEN`. Rien ne change pour l'add-on.
+
 ## 0.11.2
 
 - **Après une reconnexion au compte E.Leclerc, Caddie repart tout seul** dans les deux minutes, comme après une

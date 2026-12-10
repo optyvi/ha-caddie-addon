@@ -50,7 +50,9 @@ qui remplit le panier.
 
 ## Ce qu'il faut
 
-- Home Assistant avec le Superviseur (Home Assistant OS ou Supervised), pour installer un add-on.
+- Home Assistant avec le Superviseur (Home Assistant OS ou Supervised), pour installer un add-on. Sans Superviseur
+  (Home Assistant Container ou Core), Caddie tourne en simple conteneur Docker : voir
+  [Sans Superviseur](#sans-superviseur-home-assistant-container).
 - Une machine du même réseau avec Docker, pour la stack mcp-leclerc-drive (elle demande un navigateur complet :
   compter 2 Go de mémoire).
 - Un compte E.Leclerc Drive, avec si possible quelques commandes déjà passées : c'est d'elles que viennent les
@@ -82,6 +84,35 @@ qui remplit le panier.
 Une nouvelle version apparaît d'elle-même dans Home Assistant : un bouton **Mettre à jour** sur la fiche de Caddie
 (boutique > ⋮ > **Rechercher des mises à jour** pour ne pas attendre). Les données (historique, carnet, réserves)
 sont gardées. Les nouveautés de chaque version sont dans [`caddie/CHANGELOG.md`](caddie/CHANGELOG.md).
+
+### Sans Superviseur (Home Assistant Container)
+
+Une installation « Container » ou « Core » de Home Assistant n'a pas de boutique d'add-ons (Paramètres > À propos
+donne le type d'installation). Caddie tourne alors comme un conteneur de plus, à côté de la stack
+mcp-leclerc-drive ; c'est le même programme, dans une image toute prête.
+
+1. Sur la machine de la stack, créer un dossier `caddie` et y enregistrer le fichier
+   [`docker-compose.yml`](docker-compose.yml) de ce dépôt. Si la stack est sur une autre machine, y corriger
+   `MCP_URL`.
+2. Dans ce dossier : `docker compose up -d`. L'écran Caddie est sur `http://<machine>:8588` ; le premier démarrage
+   lit tout l'historique des commandes (`docker compose logs -f` montre l'avancement).
+3. Pour l'avoir dans Home Assistant : Paramètres > Tableaux de bord > Ajouter un tableau de bord > **Page web**,
+   avec l'adresse `http://<machine>:8588`. Caddie apparaît dans la barre latérale.
+
+**Mettre à jour** : `docker compose pull && docker compose up -d`, dans le même dossier. Les données sont dans le
+sous-dossier `donnees/`, à sauvegarder.
+
+À savoir :
+
+- **L'écran n'a pas de mot de passe.** En add-on, c'est Home Assistant qui le protège ; ici, quiconque joint le
+  port 8588 sur le réseau de la maison peut s'en servir. Ne pas ouvrir ce port sur Internet.
+- Si Home Assistant est ouvert en `https`, le navigateur refuse d'y afficher une page `http` : le tableau de bord
+  « Page web » ne marche alors qu'avec l'adresse `http` de Home Assistant (à la maison), ou en plaçant Caddie
+  derrière son propre proxy `https`.
+- Les réglages de l'add-on deviennent des variables du `docker-compose.yml`. Pour la page « Courses » ci-dessous :
+  `HA_WEBHOOK_URL` remplace le réglage `webhook_id`, le `NOM-D-HOTE` des commandes est le nom ou l'adresse de la
+  machine, et le bouton vers l'écran Caddie pointe vers le tableau de bord « Page web ». Le capteur « Menu de ce
+  soir » demande `HA_URL` et `HA_TOKEN`.
 
 ### Aller plus loin : une page « Courses » dans Home Assistant
 

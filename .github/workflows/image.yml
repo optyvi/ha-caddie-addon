@@ -1,0 +1,38 @@
+# Construit l'image de Caddie pour qui n'a pas le Superviseur de Home Assistant (voir docker-compose.yml) et la
+# publie sur ghcr.io, sous le numéro de version de l'add-on et sous « latest ». L'add-on, lui, ne s'en sert pas :
+# Home Assistant le construit sur place.
+name: Image Docker
+
+on:
+  push:
+    branches: [main]
+    paths: ["caddie/**", ".github/workflows/image.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    # Seulement dans le dépôt public : pas dans une copie de travail ni dans un fork.
+    if: github.repository == 'optyvi/ha-caddie-addon'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construire et publier (amd64 et arm64)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(sed -n 's/^version: "\(.*\)"/\1/p' caddie/config.yaml)
+          IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER}/caddie
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          docker buildx build caddie \
+            --platform linux/amd64,linux/arm64 \
+            --provenance=false \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.description=Caddie : courses E.Leclerc Drive depuis Home Assistant" \
+            --tag "${IMAGE}:${VERSION}" --tag "${IMAGE}:latest" \
+            --push

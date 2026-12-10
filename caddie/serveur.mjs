@@ -56,6 +56,13 @@ const WEBHOOK =
   JETON_SUPERVISEUR && OPTIONS.webhook_id
     ? `http://supervisor/core/api/webhook/${encodeURIComponent(OPTIONS.webhook_id)}`
     : (process.env.HA_WEBHOOK_URL ?? "");
+// Où écrire l'état du capteur du menu du jour : par le Superviseur en add-on ; en simple conteneur, par l'adresse
+// de Home Assistant et un jeton d'accès de longue durée (HA_URL et HA_TOKEN). Sans l'un ni l'autre, pas de capteur.
+const HA_ETATS = JETON_SUPERVISEUR
+  ? { adresse: "http://supervisor/core/api/states/", jeton: JETON_SUPERVISEUR }
+  : process.env.HA_URL && process.env.HA_TOKEN
+    ? { adresse: process.env.HA_URL.replace(/\/$/, "") + "/api/states/", jeton: process.env.HA_TOKEN }
+    : null;
 // Reprise des données d'une autre installation du service (passage d'un conteneur à l'add-on) : son adresse.
 const IMPORTER = reglage("importer_depuis", "IMPORTER_DEPUIS", "").replace(/\/$/, "");
 // Le carnet vit dans les données (il est modifié depuis l'écran). GRAINE : carnet de départ, recopié une seule fois
@@ -2117,14 +2124,15 @@ async function ideesDeRecettes(q) {
 
 /**
  * Le menu du jour, pour un tableau de bord : l'add-on écrit lui-même l'état de `sensor.caddie_menu` par le
- * Superviseur (rien à déclarer dans la configuration de Home Assistant). État : le dîner de ce soir ; attributs :
+ * Superviseur (rien à déclarer dans la configuration de Home Assistant) ; en simple conteneur, par HA_URL et
+ * HA_TOKEN. État : le dîner de ce soir ; attributs :
  * les repas d'aujourd'hui et de demain, et la semaine à venir. Un état écrit ainsi ne survit pas à un redémarrage
  * de Home Assistant : il est donc renvoyé régulièrement, ce qui le fait aussi changer de jour à minuit.
  */
 const ENTITE_MENU = "sensor.caddie_menu";
 let menuPublie = "";
 async function publierMenu({ force = false } = {}) {
-  if (!JETON_SUPERVISEUR) return;
+  if (!HA_ETATS) return;
   const jourJ = dateDuJour();
   const jour = (i) => new Date(Date.parse(jourJ + "T12:00:00Z") + i * 86_400_000).toISOString().slice(0, 10);
   const ordre = (m) => TYPES.indexOf(m.type ?? "principal");
@@ -2142,9 +2150,9 @@ async function publierMenu({ force = false } = {}) {
   const texte = JSON.stringify(corps);
   if (!force && texte === menuPublie) return;
   try {
-    const r = await fetch(`http://supervisor/core/api/states/${ENTITE_MENU}`, {
+    const r = await fetch(HA_ETATS.adresse + ENTITE_MENU, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${JETON_SUPERVISEUR}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${HA_ETATS.jeton}` },
       body: texte,
       signal: AbortSignal.timeout(15_000),
     });
